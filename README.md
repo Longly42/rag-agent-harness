@@ -5,7 +5,7 @@
 
 - 模型：DashScope（OpenAI 兼容接口，`qwen4-max`）
 - 语言：Python 3.12
-- 状态：Step 0 · 项目初始化（目录骨架 + 虚拟环境 + 依赖）
+- 状态：Step 1 · LLM 接入层（config + llm 封装，已实测 tool calling）
 
 ## 目录结构
 
@@ -24,7 +24,10 @@ docs/           # 设计与计划
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env    # 填入自己的 DASHSCOPE_API_KEY
+Copy-Item .env.example .env    # 填入自己的 LLM_API_KEY（与 RAG 项目同名变量）
+
+python -m harness.llm "用一句话介绍你自己"   # 冒烟：打印回复与 token 用量
+pytest                                        # 单元测试
 ```
 
 ## 里程碑
