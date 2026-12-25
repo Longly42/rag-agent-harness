@@ -1,0 +1,27 @@
+# virtual env
+.venv/
+venv/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# secrets / env
+.env
+.env.*
+!.env.example
+
+# run artifacts (keep the folder itself)
+runs/*
+!runs/.gitkeep
+logs/
+*.log
+
+# editor / os
+.idea/
+.DS_Store
+Thumbs.db
