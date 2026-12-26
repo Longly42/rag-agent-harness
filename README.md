@@ -5,7 +5,7 @@
 
 - 模型：DashScope（OpenAI 兼容接口，`qwen4-max`）
 - 语言：Python 3.12
-- 状态：Step 2 · 工具层（协议 + 4 个工具 + 参数校验/截断；`search_docs` 已接通 RAG 检索 worker）
+- 状态：Step 4 · Agent Loop + 轨迹回放（W1 完成：5/5 冒烟题端到端通过）
 
 ## 目录结构
 
@@ -13,6 +13,9 @@
 harness/          # Agent 核心
   config.py       # 读取 .env（LLM_API_KEY / LLM_BASE_URL / LLM_MODEL）
   llm.py          # 一次 chat 调用封装（content / tool_calls / usage）
+  prompt.py       # 系统提示词 + 消息组装（v2）
+  loop.py         # ReAct 执行循环（步数/token 预算、提醒注入、循环检测、轨迹落盘）
+  trace.py        # JSONL 轨迹写入 + 回放 + 摘要
   sandbox.py      # JSON Schema 子集校验 + 输出截断
   tools/          # 工具层
     base.py       # Tool 协议 + ToolResult(ok, content, meta)
@@ -24,9 +27,9 @@ harness/          # Agent 核心
     corpus_store.py / rag_paths.py # 语料索引与路径定位
 eval/             # 任务集、打分器、跑批、报表
 configs/          # 实验配置（baseline / window / plan ...）
-scripts/          # 冒烟脚本（smoke_tools.py）
+scripts/          # 冒烟脚本（smoke_tools.py / smoke_run.py）
 tests/            # pytest 单元测试
-runs/             # 运行产物（trace / report），不入库
+runs/<run_id>/    # 每次运行的 trace.jsonl（不入库）
 docs/             # 设计与计划
 ```
 
@@ -37,9 +40,13 @@ docs/             # 设计与计划
 pip install -r requirements.txt
 Copy-Item .env.example .env    # 填入自己的 LLM_API_KEY（与 RAG 项目同名变量）
 
-python -m harness.llm "用一句话介绍你自己"   # 冒烟：打印回复与 token 用量
+python -m harness.llm "用一句话介绍你自己"   # 冒烟：LLM 接入层
 python scripts\smoke_tools.py                  # 冒烟：四个工具（会启动 RAG worker，首次约 30~45s）
-pytest                                         # 单元测试
+pytest                                         # 单元测试（当前 74 passed）
+
+python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"   # 跑一条任务，落轨迹
+python -m harness.trace replay runs\<run_id>                          # 逐步回放
+python scripts\smoke_run.py                                           # 5 条冒烟题端到端（约 1~2 分钟）
 ```
 
 > 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（用它的 venv 跑检索模型），
