@@ -1,76 +1,131 @@
-# RAG Agent Harness 与可复现评测平台
+# agent harness
 
-自实现的 Agent 执行循环 + 可回放轨迹 + 任务集 / 打分器 / 对照实验台，用来回答一个问题：
-**改动 harness 的哪一处，能让 RAG Agent 在多跳任务上变好多少。**
+自己写的一个 RAG Agent 执行循环，外加围着它的一套东西：任务集、打分器、轨迹回放、对照实验配置。
+目的很具体：改了 harness 的某处（上下文策略、控制策略、检索接法）之后，用同一套题量出来
+**是变好还是变差、贵了多少**。
 
-- 模型：DashScope（OpenAI 兼容接口，`qwen4-max`）
-- 语言：Python 3.12
-- 状态：Step 7 · 打分器（结果分 + 过程分 + 五类失败归因；Step 6 任务集 40 条已入库并校验）
+- 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
+- Python 3.12
+- 进度：step 7（打分器）已完成，下一步 step 8（runner / report）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
-## 目录结构
+## 做到哪了
 
+已完成（step 0–7）：
+
+- LLM 封装、ReAct 循环（步数 / token 上限、循环检测、工具报错回传给模型）、
+  四个工具（`search_docs` / `read_section` / `calc` / `finish`）、参数校验沙箱、JSONL 轨迹与回放
+- 上下文三策略 `full` / `window` / `summary`，yaml 配置档案切换（换 profile 不改代码）
+- 40 条任务集：multi_hop / compare / calc / unanswerable / fault_recovery 五类各 8 条，dev 30 / test 10
+- 打分器 `harness/eval/scorers.py`：结果分 + 过程分 + 五类失败归因，另带 `aggregate` 汇总
+
+接下来：
+
+- step 8：runner / report（断点续跑、config 快照、`report.json` / `report.md`）
+- step 9：baseline 跑批 + 人工抽检
+- step 10–12：E1 上下文策略、E2 控制策略、E3 RAG 接法，三组对照
+- step 13：E4 两轮改动日志 + README / DESIGN 收尾
+
+## 目录
+
+```text
+harness/
+  config.py / llm.py / prompt.py    # .env 配置、chat 封装、系统提示词
+  loop.py                           # ReAct 循环：预算、提醒注入、循环检测、落轨迹
+  context.py / profile.py           # 上下文三策略 + yaml profile
+  trace.py                          # JSONL 轨迹写入 / 回放 / 摘要
+  sandbox.py                        # JSON Schema 子集校验 + 输出截断
+  tools/
+    base.py                         # Tool 协议 + ToolResult(ok, content, meta)
+    search_docs.py / read_section.py  # 接 RAG 混合检索；按 chunk_id 读整节
+    calc.py / finish.py             # AST 白名单算数；提交答案与引用（终止工具）
+    rag_client.py / rag_worker.py   # 常驻检索子进程（用 RAG 项目的 venv 跑模型）
+    corpus_store.py / rag_paths.py  # 语料索引、兄弟项目路径定位
+  eval/scorers.py                   # 打分器（结果分 / 过程分 / 五类归因 / 汇总）
+eval/
+  tasks.jsonl                       # 40 条任务
+  README.md                         # 字段说明 + 故障注入约定
+configs/                            # baseline.yaml / window.yaml / summary.yaml
+scripts/                            # smoke_tools.py / smoke_run.py
+tests/                              # pytest（当前 124 passed）
+runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
+docs/PLAN.md                        # 模块规格、实验方案、排期
 ```
-harness/          # Agent 核心
-  config.py       # 读取 .env（LLM_API_KEY / LLM_BASE_URL / LLM_MODEL）
-  llm.py          # 一次 chat 调用封装（content / tool_calls / usage）
-  prompt.py       # 系统提示词 + 消息组装（v2）
-  context.py      # 上下文策略：full / window / summary（不改原 transcript）
-  profile.py      # yaml 配置档案加载（loop + context）
-  loop.py         # ReAct 执行循环（步数/token 预算、提醒注入、循环检测、轨迹落盘）
-  trace.py        # JSONL 轨迹写入 + 回放 + 摘要
-  sandbox.py      # JSON Schema 子集校验 + 输出截断
-  tools/          # 工具层
-    base.py       # Tool 协议 + ToolResult(ok, content, meta)
-    calc.py       # 安全算数（AST 白名单 + Decimal）
-    finish.py     # 提交答案与引用（terminal）
-    read_section.py  # 按 chunk_id 读整节
-    search_docs.py   # 把 RAG 混合检索包成工具
-    rag_worker.py / rag_client.py  # 常驻检索子进程（JSONL 协议）
-    corpus_store.py / rag_paths.py # 语料索引与路径定位
-  eval/           # 评测代码（目录名叫 eval 的 Python 关键字，所以放这里）
-    scorers.py    # 打分器：结果分（关键词 / 引用 chunk+节级 / 拒答 / 必需工具）
-                  #   + 过程分（步数 / token / 非法调用 / 重复调用）
-                  #   + 五类失败归因（检索未召回 / 工具选错 / 参数错 / 不收敛 / 编造引用）
-eval/             # 任务集（tasks.jsonl 40 条 + README 字段说明）
-configs/          # 实验配置档案（baseline.yaml / window.yaml / summary.yaml）
-scripts/          # 冒烟脚本（smoke_tools.py / smoke_run.py）
-tests/            # pytest 单元测试
-runs/<run_id>/    # 每次运行的 trace.jsonl（不入库）
-docs/             # 设计与计划
-```
+
+目录名 `eval` 是 Python 关键字，不能当包名，所以评测代码放在 `harness/eval/`，数据仍在 `eval/`。
 
 ## 快速开始（PowerShell）
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env    # 填入自己的 LLM_API_KEY（与 RAG 项目同名变量）
+Copy-Item .env.example .env    # 填 LLM_API_KEY（变量名和 RAG 项目一样）
 
-python -m harness.llm "用一句话介绍你自己"   # 冒烟：LLM 接入层
-python scripts\smoke_tools.py                  # 冒烟：四个工具（会启动 RAG worker，首次约 30~45s）
-pytest                                         # 单元测试（当前 124 passed）
+python -m harness.llm "用一句话介绍你自己"    # 冒烟：LLM 接入层
+python scripts\smoke_tools.py                  # 冒烟：四个工具（会启动 RAG worker，首次约 30~45 秒）
+pytest                                         # 单元测试
 
-python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"                    # 跑一条任务，落轨迹
-python -m harness.loop "问题" --profile configs\window.yaml                            # 换配置档案（上下文策略）
-python -m harness.trace replay runs\<run_id>                                          # 逐步回放
-python scripts\smoke_run.py                                                           # 5 条冒烟题端到端（约 1~2 分钟）
+python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"          # 跑一题，落轨迹
+python -m harness.loop "问题" --profile configs\window.yaml                 # 换配置档案
+python -m harness.trace replay runs\<run_id>                                # 逐步回放
+python scripts\smoke_run.py                                                 # 5 条冒烟题端到端（1~2 分钟）
 ```
 
-> 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（用它的 venv 跑检索模型），
-> 可用 `RAG_PROJECT_ROOT` / `RAG_PYTHON` / `RAG_CORPUS_PATH` 覆盖。
+检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（借它的 venv 跑检索模型），
+可以用 `RAG_PROJECT_ROOT` / `RAG_PYTHON` / `RAG_CORPUS_PATH` 覆盖。
+
+## 打分器
+
+跑批器还没写（step 8），现在可以对一条已经落盘的轨迹手动打分：
+
+```python
+import json
+from pathlib import Path
+from harness.eval import aggregate, score_run
+from harness.trace import read_trace
+
+tasks = {
+    json.loads(line)["id"]: json.loads(line)
+    for line in Path("eval/tasks.jsonl").read_text(encoding="utf-8").splitlines()
+    if line.strip()
+}
+events = read_trace("runs/<run_id>")
+score = score_run(tasks["t3-01"], events)
+print(score["result"]["success"], score["primary_failure"])
+```
+
+`score_run(task, events)` 返回三块：
+
+- `result`：`success`（0/1）、关键词命中与缺失、引用命中（chunk 级 + 节级）、是否拒答、
+  编造引用列表、缺失的必需工具
+- `process`：步数、工具调用数、工具错误数、非法调用数、重复调用数、注入故障数、token、时延
+- `failures` / `primary_failure`：五类失败归因标签
+
+判定口径（详见 `harness/eval/scorers.py` 顶部注释）：
+
+- 正样本 success = 正常 finish + 关键词全覆盖 + 引用命中 gold chunk + 必需工具成功调用过 + 没有编造引用
+- 负样本 success = 正常 finish + 明确拒答 + citations 为空
+- 节级引用命中只作参考指标，不参与 success；重复调用只算「同工具同参、上一次还成功了」的再次调用，失败后的重试不算
+- 五类失败：`retrieval_miss`（gold 没被任何检索结果带出来）、`wrong_tool`（必需工具没成功用过）、
+  `bad_arguments`（非法或无效调用）、`non_convergence`（没有正常 finish）、
+  `fabricated_citation`（引了本次运行没返回过的 chunk_id）。
+  同时命中多个时，`primary_failure` 按 non_convergence > fabricated_citation > retrieval_miss >
+  bad_arguments > wrong_tool 取第一个；五类都不沾的失败（比如关键词没答全）记 `None`，汇总里归入「未归类」
+
+`aggregate(scores)` 把逐题结果压成汇总：成功率、引用命中率（chunk / 节级）、拒答正确率、工具成功率、
+非法调用率、重复调用率、平均步数、平均 token、时延 P50、归因分布、按 kind 分组。
 
 ## 里程碑
 
-| 周 | 目标 | 验收（DoD） |
+| 阶段 | 目标 | 验收（DoD） |
 |---|---|---|
-| W1 | 骨架 + loop + 3 工具 + trace + 5 条冒烟题 | 5 题端到端跑通；replay 可逐步回放；pytest 通过 |
+| W1 | 骨架 + loop + 4 个工具 + trace + 5 条冒烟题 | 5 题端到端跑通；replay 可逐步回放；pytest 通过 |
 | W2 | 40 条任务集 + scorer + runner + report + baseline | 一条命令出完整报告；人工抽检一致；基线数字定稿 |
 | W3 | E1–E3 对照实验 + E4 改动日志 + 文档 | 实验表齐全；干净 venv 可复现；指标填实 |
-| W4（可选） | 回放页 / Docker 沙箱 / Coding Agent 支线 | 能演示，且不影响主线交付 |
+| W4（可选） | 回放页 / Docker 沙箱 / Coding Agent 支线 | 能演示，不影响主线交付 |
 
-详细的模块规格、任务集设计、实验方案与风险应对见 [docs/PLAN.md](docs/PLAN.md)。
+模块规格、任务集设计、实验方案、风险应对见 [docs/PLAN.md](docs/PLAN.md)，任务字段见 [eval/README.md](eval/README.md)。
 
-## 非目标（Non-goals）
+## 不做的
 
 - 不做通用 Agent 框架
 - 不做多模型供应商
