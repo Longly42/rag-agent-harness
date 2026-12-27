@@ -161,6 +161,17 @@ def format_replay(events: list[dict[str, Any]], *, full: bool = False, preview_c
         lines.append(f"[step {event.get('step')}]")
         if event.get("reminder"):
             lines.append("  reminder: " + str(event["reminder"]))
+        ctx = event.get("context") or {}
+        if ctx and ctx.get("strategy", "full") != "full":
+            lines.append(
+                "  context: strategy={} messages={}/{} chars={}/{}".format(
+                    ctx.get("strategy"),
+                    ctx.get("messages_sent"),
+                    ctx.get("messages_full"),
+                    ctx.get("chars_sent"),
+                    ctx.get("chars_full"),
+                )
+            )
         llm = event.get("llm") or {}
         if llm.get("reasoning_content"):
             reasoning = " ".join(str(llm["reasoning_content"]).split())

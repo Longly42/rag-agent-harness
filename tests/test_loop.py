@@ -293,3 +293,47 @@ def test_token_budget_reminder(monkeypatch, toolbox):
         m["role"] == "user" and "[harness 提醒]" in m.get("content", "") and "预算" in m.get("content", "")
         for m in second_messages
     )
+
+
+def test_window_context_truncates_old_observations_in_prompt(monkeypatch, tmp_path):
+    from harness.context import ContextConfig
+
+    class BigSearch:
+        def search(self, query, top_k=4):
+            return [
+                {
+                    "rank": 1,
+                    "chunk_id": "doc-1",
+                    "score": 0.9,
+                    "doc_id": "doc",
+                    "title_path": "X > 配置",
+                    "url": "https://docs/x",
+                    "text": "很长的正文" * 100,
+                }
+            ]
+
+    tb = build_default_tools(search_client=BigSearch())
+    responses = [
+        make_resp([ToolCall("c1", "search_docs", '{"query": "q"}')]),
+        make_resp([calc_call("c2", "1+1")]),
+        make_resp([calc_call("c3", "2+2")]),
+        make_resp([finish_call("c4", "答", ("doc-1",))]),
+    ]
+    state = install(monkeypatch, responses)
+    cfg = LoopConfig(max_steps=8, context=ContextConfig(strategy="window", keep_steps=2, old_obs_chars=40))
+    trace_path = tmp_path / "trace.jsonl"
+
+    result = run_task("窗口策略", toolbox=tb, settings=SETTINGS, config=cfg, trace_path=trace_path)
+    assert result.finished is True and result.steps == 4
+
+    fourth_messages = state["messages"][3]
+    tool_msgs = [m for m in fourth_messages if m["role"] == "tool"]
+    assert "截断" in tool_msgs[0]["content"] and len(tool_msgs[0]["content"]) < 200
+    assert tool_msgs[-1]["content"] == "4"  # 最近一步完整保留
+
+    events = read_trace(trace_path)
+    start = events[0]
+    assert start["config"]["context"]["strategy"] == "window"
+    last_step = [e for e in events if e["type"] == "step"][-1]
+    assert last_step["context"]["strategy"] == "window"
+    assert last_step["context"]["chars_sent"] < last_step["context"]["chars_full"]

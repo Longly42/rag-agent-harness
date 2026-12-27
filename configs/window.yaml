@@ -1,0 +1,9 @@
+name: window
+loop:
+  max_steps: 8
+  max_total_tokens: 40000
+  temperature: 0.0
+context:
+  strategy: window
+  keep_steps: 2
+  old_obs_chars: 160

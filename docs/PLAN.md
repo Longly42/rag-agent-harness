@@ -30,7 +30,7 @@
 
 ## 3. 任务集（40 条）
 
-沿用现有 584 篇语料，五类各 10 条，dev 30 / held-out 10。每条含 `gold_answer`、`gold_chunks`、必需工具、最大步数。
+沿用现有 584 篇语料，五类各 8 条，共 40 条（每类 6 dev + 2 test：dev 30 / held-out 10）。每条含 `gold_answer`、`gold_chunks`、`answer_keywords`、必需工具、最大步数；字段说明见 `eval/README.md`。
 
 | 类型 | 练什么 | 举例 |
 |---|---|---|

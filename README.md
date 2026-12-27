@@ -5,7 +5,7 @@
 
 - 模型：DashScope（OpenAI 兼容接口，`qwen4-max`）
 - 语言：Python 3.12
-- 状态：Step 4 · Agent Loop + 轨迹回放（W1 完成：5/5 冒烟题端到端通过）
+- 状态：Step 6 · 任务集（40 条五类任务已入库并校验；Step 5 上下文三策略 + profile 已接通）
 
 ## 目录结构
 
@@ -14,6 +14,8 @@ harness/          # Agent 核心
   config.py       # 读取 .env（LLM_API_KEY / LLM_BASE_URL / LLM_MODEL）
   llm.py          # 一次 chat 调用封装（content / tool_calls / usage）
   prompt.py       # 系统提示词 + 消息组装（v2）
+  context.py      # 上下文策略：full / window / summary（不改原 transcript）
+  profile.py      # yaml 配置档案加载（loop + context）
   loop.py         # ReAct 执行循环（步数/token 预算、提醒注入、循环检测、轨迹落盘）
   trace.py        # JSONL 轨迹写入 + 回放 + 摘要
   sandbox.py      # JSON Schema 子集校验 + 输出截断
@@ -25,8 +27,8 @@ harness/          # Agent 核心
     search_docs.py   # 把 RAG 混合检索包成工具
     rag_worker.py / rag_client.py  # 常驻检索子进程（JSONL 协议）
     corpus_store.py / rag_paths.py # 语料索引与路径定位
-eval/             # 任务集、打分器、跑批、报表
-configs/          # 实验配置（baseline / window / plan ...）
+eval/             # 任务集（tasks.jsonl 40 条 + README 字段说明）
+configs/          # 实验配置档案（baseline.yaml / window.yaml / summary.yaml）
 scripts/          # 冒烟脚本（smoke_tools.py / smoke_run.py）
 tests/            # pytest 单元测试
 runs/<run_id>/    # 每次运行的 trace.jsonl（不入库）
@@ -42,11 +44,12 @@ Copy-Item .env.example .env    # 填入自己的 LLM_API_KEY（与 RAG 项目同
 
 python -m harness.llm "用一句话介绍你自己"   # 冒烟：LLM 接入层
 python scripts\smoke_tools.py                  # 冒烟：四个工具（会启动 RAG worker，首次约 30~45s）
-pytest                                         # 单元测试（当前 74 passed）
+pytest                                         # 单元测试（当前 104 passed）
 
-python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"   # 跑一条任务，落轨迹
-python -m harness.trace replay runs\<run_id>                          # 逐步回放
-python scripts\smoke_run.py                                           # 5 条冒烟题端到端（约 1~2 分钟）
+python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"                    # 跑一条任务，落轨迹
+python -m harness.loop "问题" --profile configs\window.yaml                            # 换配置档案（上下文策略）
+python -m harness.trace replay runs\<run_id>                                          # 逐步回放
+python scripts\smoke_run.py                                                           # 5 条冒烟题端到端（约 1~2 分钟）
 ```
 
 > 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（用它的 venv 跑检索模型），

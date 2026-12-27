@@ -1,0 +1,7 @@
+name: baseline
+loop:
+  max_steps: 8
+  max_total_tokens: 40000
+  temperature: 0.0
+context:
+  strategy: full

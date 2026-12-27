@@ -20,12 +20,13 @@ import json
 import secrets
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from harness.config import ConfigError, Settings, get_settings
+from harness.context import ContextConfig, build_context, context_stats
 from harness.llm import LLMError, chat
 from harness.prompt import PROMPT_VERSION, build_messages, system_prompt_sha256
 from harness.tools import Toolbox, build_default_tools
@@ -42,6 +43,7 @@ class LoopConfig:
     max_total_tokens: int = 40000
     temperature: float = 0.0
     max_tokens: int | None = None
+    context: ContextConfig = ContextConfig()
 
 
 @dataclass
@@ -87,6 +89,7 @@ def _config_snapshot(settings: Settings, config: LoopConfig, toolbox: Toolbox) -
         "max_tokens": config.max_tokens,
         "max_steps": config.max_steps,
         "max_total_tokens": config.max_total_tokens,
+        "context": config.context.to_dict(),
         "tools": toolbox.names(),
     }
 
@@ -101,6 +104,7 @@ def run_task(
     run_id: str | None = None,
     trace_path: str | Path | None = None,
     write_trace: bool = True,
+    profile: str | None = None,
 ) -> RunResult:
     """跑一条任务，返回结果；写轨迹时落到 runs/<run_id>/trace.jsonl。"""
     question = (question or "").strip()
@@ -130,6 +134,7 @@ def run_task(
                 "type": "run_start",
                 "run_id": run_id,
                 "task_id": task_id,
+                "profile": profile,
                 "started_at": now_iso(),
                 "question": question,
                 "config_hash": config_hash(snapshot),
@@ -171,10 +176,14 @@ def run_task(
             if reminder:
                 messages.append({"role": "user", "content": reminder})
 
+            # 按上下文策略生成「实际发送」的视图；messages 本身始终保留完整原文
+            sent_messages = build_context(messages, config.context)
+            ctx_info = context_stats(messages, sent_messages, config.context.strategy)
+
             t_llm = time.perf_counter()
             try:
                 result = chat(
-                    messages,
+                    sent_messages,
                     tools=tool_specs,
                     temperature=config.temperature,
                     max_tokens=config.max_tokens,
@@ -189,6 +198,7 @@ def run_task(
                             "step": step,
                             "ts": now_iso(),
                             "reminder": reminder,
+                            "context": ctx_info,
                             "llm": {
                                 "latency_ms": round(llm_ms, 1),
                                 "usage": None,
@@ -230,6 +240,7 @@ def run_task(
                 "step": step,
                 "ts": now_iso(),
                 "reminder": reminder,
+                "context": ctx_info,
                 "llm": {
                     "latency_ms": round(llm_ms, 1),
                     "usage": usage,
@@ -354,25 +365,47 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m harness.loop", description="跑一条 Agent 任务")
     parser.add_argument("question")
     parser.add_argument("--task-id", default=None)
-    parser.add_argument("--max-steps", type=int, default=8)
-    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--profile", default=None, help="配置档案 yaml，例如 configs/window.yaml")
+    parser.add_argument("--max-steps", type=int, default=None)
+    parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--max-tokens", type=int, default=None)
-    parser.add_argument("--token-budget", type=int, default=40000)
+    parser.add_argument("--token-budget", type=int, default=None)
     parser.add_argument("--no-trace", action="store_true", help="不写轨迹文件")
     args = parser.parse_args(argv)
 
-    config = LoopConfig(
-        max_steps=max(1, args.max_steps),
-        max_total_tokens=args.token_budget,
-        temperature=args.temperature,
-        max_tokens=args.max_tokens,
-    )
+    profile_name: str | None = None
+    if args.profile:
+        from harness.profile import ProfileError, load_profile
+
+        try:
+            profile = load_profile(args.profile)
+        except ProfileError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
+        config = profile.loop
+        profile_name = profile.name
+    else:
+        config = LoopConfig()
+
+    overrides: dict[str, Any] = {}
+    if args.max_steps is not None:
+        overrides["max_steps"] = max(1, args.max_steps)
+    if args.temperature is not None:
+        overrides["temperature"] = args.temperature
+    if args.max_tokens is not None:
+        overrides["max_tokens"] = args.max_tokens
+    if args.token_budget is not None:
+        overrides["max_total_tokens"] = args.token_budget
+    if overrides:
+        config = replace(config, **overrides)
+
     try:
         result = run_task(
             args.question,
             task_id=args.task_id,
             config=config,
             write_trace=not args.no_trace,
+            profile=profile_name,
         )
     except (ConfigError, ValueError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
