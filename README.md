@@ -5,7 +5,7 @@
 
 - 模型：DashScope（OpenAI 兼容接口，`qwen4-max`）
 - 语言：Python 3.12
-- 状态：Step 6 · 任务集（40 条五类任务已入库并校验；Step 5 上下文三策略 + profile 已接通）
+- 状态：Step 7 · 打分器（结果分 + 过程分 + 五类失败归因；Step 6 任务集 40 条已入库并校验）
 
 ## 目录结构
 
@@ -27,6 +27,10 @@ harness/          # Agent 核心
     search_docs.py   # 把 RAG 混合检索包成工具
     rag_worker.py / rag_client.py  # 常驻检索子进程（JSONL 协议）
     corpus_store.py / rag_paths.py # 语料索引与路径定位
+  eval/           # 评测代码（目录名叫 eval 的 Python 关键字，所以放这里）
+    scorers.py    # 打分器：结果分（关键词 / 引用 chunk+节级 / 拒答 / 必需工具）
+                  #   + 过程分（步数 / token / 非法调用 / 重复调用）
+                  #   + 五类失败归因（检索未召回 / 工具选错 / 参数错 / 不收敛 / 编造引用）
 eval/             # 任务集（tasks.jsonl 40 条 + README 字段说明）
 configs/          # 实验配置档案（baseline.yaml / window.yaml / summary.yaml）
 scripts/          # 冒烟脚本（smoke_tools.py / smoke_run.py）
@@ -44,7 +48,7 @@ Copy-Item .env.example .env    # 填入自己的 LLM_API_KEY（与 RAG 项目同
 
 python -m harness.llm "用一句话介绍你自己"   # 冒烟：LLM 接入层
 python scripts\smoke_tools.py                  # 冒烟：四个工具（会启动 RAG worker，首次约 30~45s）
-pytest                                         # 单元测试（当前 104 passed）
+pytest                                         # 单元测试（当前 124 passed）
 
 python -m harness.loop "Django 里 SESSION_COOKIE_AGE 默认多少秒？"                    # 跑一条任务，落轨迹
 python -m harness.loop "问题" --profile configs\window.yaml                            # 换配置档案（上下文策略）
