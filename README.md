@@ -6,11 +6,11 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 8（跑批器 runner）已完成，下一步 step 9（报表 report）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 9（报表 report）已完成，下一步 step 10（baseline 跑批 + 人工抽检）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
-已完成（step 0–8）：
+已完成（step 0–9）：
 
 - LLM 封装、ReAct 循环（步数 / token 上限、循环检测、工具报错回传给模型）、
   四个工具（`search_docs` / `read_section` / `calc` / `finish`）、参数校验沙箱、JSONL 轨迹与回放
@@ -20,10 +20,11 @@
 - 跑批器 `harness/eval/runner.py`：按 profile 跑 `eval/tasks.jsonl`，断点续跑（`--resume`）、
   配置快照（config + tasks sha256 + prompt sha256，快照不一致拒绝续跑）、题级故障注入、
   逐题落 `results.jsonl` 与 `traces/<task_id>.jsonl`（单题异常也记一条，不拖垮整批）
+- 报表 `harness/eval/report.py`：读批次目录、对每题轨迹调 `score_run` 打分，一条命令产出
+  `report.json` + `report.md`（总览、按 kind、五类归因分布、逐题明细、失败题清单）
 
 接下来：
 
-- step 9：报表 report（读批次目录出 `report.json` / `report.md`，一条命令产出报告）
 - step 10：baseline 跑批 + 人工抽检
 - step 11–13：E1 上下文策略、E2 控制策略、E3 RAG 接法，三组对照
 - step 14：E4 两轮改动日志 + README / DESIGN 收尾
@@ -45,12 +46,13 @@ harness/
     corpus_store.py / rag_paths.py  # 语料索引、兄弟项目路径定位
   eval/scorers.py                   # 打分器（结果分 / 过程分 / 五类归因 / 汇总）
   eval/runner.py                    # 跑批器（断点续跑 / 配置快照 / 故障注入）
+  eval/report.py                    # 报表（批次打分 -> report.json / report.md）
 eval/
   tasks.jsonl                       # 40 条任务
   README.md                         # 字段说明 + 故障注入约定
 configs/                            # baseline.yaml / window.yaml / summary.yaml
 scripts/                            # smoke_tools.py / smoke_run.py
-tests/                              # pytest（当前 134 passed）
+tests/                              # pytest（当前 140 passed）
 runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
 runs/batches/<batch_id>/            # 跑批产物：meta.json / results.jsonl / traces/（不入库）
 docs/PLAN.md                        # 模块规格、实验方案、排期
@@ -79,10 +81,11 @@ python -m harness.eval.runner --profile configs\baseline.yaml --split dev --limi
 python -m harness.eval.runner --profile configs\baseline.yaml --split dev             # 跑完 dev 30 题
 python -m harness.eval.runner --profile configs\baseline.yaml --split dev --resume    # 中断后续跑
 python -m harness.eval.runner --profile configs\baseline.yaml --split test --batch-id baseline-test
+python -m harness.eval.report --batch baseline-dev                                  # 出 report.json / report.md
 ```
 
 批次目录里有 `meta.json`（配置快照 + 快照指纹 + 完成进度）、`results.jsonl`（逐题一行）、
-`traces/<task_id>.jsonl`。批次已存在时不带参数会直接报错；续跑前会核对快照（profile 参数 /
+`traces/<task_id>.jsonl`，出完报告后多 `report.json` / `report.md`。批次已存在时不带参数会直接报错；续跑前会核对快照（profile 参数 /
 model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑，要新开 `--batch-id` 或 `--force`。
 `fault_recovery` 题的故障注入由 runner 按题包装工具层完成（首次调用直接返回 `injected_fault`），
 不依赖模型配合。
@@ -90,10 +93,10 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（借它的 venv 跑检索模型），
 可以用 `RAG_PROJECT_ROOT` / `RAG_PYTHON` / `RAG_CORPUS_PATH` 覆盖。
 
-## 打分器
+## 打分器与报表
 
-跑批器已把轨迹落进 `runs/batches/<batch_id>/traces/`（报表 step 9 再统一接上）；
-现在也可以对一条轨迹手动打分（单条 run 或批次里的某题都行）：
+跑完批次直接 `python -m harness.eval.report --batch <id>` 就会逐题打分并写出 `report.json` /
+`report.md`（只读轨迹复算，不重新调模型）；也可以拿 `score_run` 对单条轨迹手动打分：
 
 ```python
 import json
