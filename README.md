@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 9（报表 report）已完成；step 10 的人工抽检工具 `harness/eval/audit.py` 已完成，baseline 实跑待百炼额度恢复（截止 2026-12-29 key 返回 403 `insufficient_quota`）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 9（报表 report）已完成；step 10 人工抽检（`harness/eval/audit.py`）与 step 11 批次对照框架（`harness/eval/compare.py`，E1–E3 共用）已完成并离线验收；baseline 与 E1 实跑待百炼额度恢复（截止 2026-12-29 key 返回 403 `insufficient_quota`）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -25,8 +25,8 @@
 
 接下来：
 
-- step 10：baseline 跑批（`python -m harness.eval.runner --profile configs\baseline.yaml --split dev`，待额度恢复）+ 人工抽检（工具已就绪，见下节）
-- step 11–13：E1 上下文策略、E2 控制策略、E3 RAG 接法，三组对照
+- step 10：baseline 实跑（`python -m harness.eval.runner --profile configs\baseline.yaml --split dev`，待额度恢复）+ 人工抽检（工具已就绪，见下节）
+- step 11–13：E1 上下文策略、E2 控制策略、E3 RAG 接法——对照框架 `harness/eval/compare.py` 已就绪，待 E1 三组批次实跑后出表
 - step 14：E4 两轮改动日志 + README / DESIGN 收尾
 
 ## 目录
@@ -47,6 +47,8 @@ harness/
   eval/scorers.py                   # 打分器（结果分 / 过程分 / 五类归因 / 汇总）
   eval/runner.py                    # 跑批器（断点续跑 / 配置快照 / 故障注入）
   eval/report.py                    # 报表（批次打分 -> report.json / report.md）
+  eval/audit.py                     # 人工抽检（抽检单 + 人机一致率）
+  eval/compare.py                   # 批次对照（多组 / 多轮均值与极差 / 相对基线变化）
 eval/
   tasks.jsonl                       # 40 条任务
   README.md                         # 字段说明 + 故障注入约定
@@ -92,6 +94,24 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 
 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（借它的 venv 跑检索模型），
 可以用 `RAG_PROJECT_ROOT` / `RAG_PYTHON` / `RAG_CORPUS_PATH` 覆盖。
+
+## 对照实验（step11 起，E1–E3 共用）
+
+多个批次的指标并排比，不重新调模型（只读各批次 `meta.json / results.jsonl / traces` 复算）：
+
+```powershell
+# E1 上下文策略：full（基线） vs window vs summary
+.\\.venv\\Scripts\\python.exe -m harness.eval.compare --arm full=baseline-dev ^
+    --arm window=window-dev --arm summary=summary-dev --base full --out runs\\compare\\e1
+
+# 每组跑 3 轮取均值（批次 id 用逗号分隔）
+.\\.venv\\Scripts\\python.exe -m harness.eval.compare --arm full=full-r1,full-r2,full-r3 ^
+    --arm window=window-r1,window-r2,window-r3 --base full
+```
+
+- 输出 `compare.json` + `compare.md`：总览（各组 profile / context / 批次 / 题数）、指标对照表（多轮时给均值与跨轮极差 `max-min`）、**相对基线变化**（比率类给百分点 pp，数值类给绝对差 + 相对百分比）、E1 的 token 降幅 / 成功率 / 引用命中 / P50 时延专项表。
+- 公平性校验：所有批次必须同一任务集（`snapshot.tasks_sha256` 与 split 相同），同组内 profile / context / 模型必须一致，否则直接报错；跨组 model / prompt_sha256 不同不拒绝，但写进 warnings 并在报告顶部「⚠ 公平性提醒」标出。
+- 指标口径完全复用 `harness.eval.report`（`aggregate`），`report.py` 一行未改。
 
 ## 人工抽检（step10）
 
