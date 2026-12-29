@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 9（报表 report）已完成，下一步 step 10（baseline 跑批 + 人工抽检）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 9（报表 report）已完成；step 10 的人工抽检工具 `harness/eval/audit.py` 已完成，baseline 实跑待百炼额度恢复（截止 2026-12-29 key 返回 403 `insufficient_quota`）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -25,7 +25,7 @@
 
 接下来：
 
-- step 10：baseline 跑批 + 人工抽检
+- step 10：baseline 跑批（`python -m harness.eval.runner --profile configs\baseline.yaml --split dev`，待额度恢复）+ 人工抽检（工具已就绪，见下节）
 - step 11–13：E1 上下文策略、E2 控制策略、E3 RAG 接法，三组对照
 - step 14：E4 两轮改动日志 + README / DESIGN 收尾
 
@@ -92,6 +92,21 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 
 检索桥默认指向同级目录 `..\rag-hybrid-retrieval-qa`（借它的 venv 跑检索模型），
 可以用 `RAG_PROJECT_ROOT` / `RAG_PYTHON` / `RAG_CORPUS_PATH` 覆盖。
+
+## 人工抽检（step10）
+
+自动打分只能证明「关键词/引用/工具」这些可机检项，证明不了答案本身讲对了。baseline 定稿前用
+`harness/eval/audit.py` 抽一部分题人工复判：
+
+```powershell
+.\\.venv\\Scripts\\python.exe -m harness.eval.audit --batch baseline-dev --sample 8
+# 在 runs\batches\baseline-dev\audit_sheet.jsonl 里逐题填 verdict（pass|fail）和可选 note 后：
+.\\.venv\\Scripts\\python.exe -m harness.eval.audit --batch baseline-dev --sample 8 --judgments runs\batches\baseline-dev\audit_sheet.jsonl
+```
+
+- **抽法确定性可复现**：所有失败题优先入样（失败多于 sample 时取报告顺序前 N 个）；名额没满就按 kind 分层、固定 seed 从通过题里补，同一批次同一 seed 抽出同一批。
+- 产出：`audit_sheet.md`（逐题对照单：问题 / gold_answer / gold_chunks / 模型答案 / 引用 / 自动判分 / 轨迹路径）+ `audit_sheet.jsonl`（同内容，带空 `verdict`/`note` 可填）。
+- 汇总（带 `--judgments`）：写 `audit.md`，给 **人机一致率**（只算已判题）与四格：都判通过 / 都判失败 / 自动漏判（自动 pass、人工 fail）/ 自动误判（自动 fail、人工 pass），以及分歧题的 qid、人工备注和原问题。人工判定文件里出现抽检单外的 task_id 或非法 verdict 会直接报错，不静默丢。
 
 ## 打分器与报表
 
