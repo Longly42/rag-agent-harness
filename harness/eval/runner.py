@@ -149,6 +149,7 @@ def build_snapshot(
             "temperature": cfg.temperature,
             "max_tokens": cfg.max_tokens,
             "control": cfg.control,
+            "max_llm_calls": cfg.max_llm_calls,
         },
         "context": cfg.context.to_dict(),
         "tasks_sha256": tasks_sha256(tasks),
@@ -242,6 +243,17 @@ def _write_meta(meta_path: Path, meta: dict[str, Any]) -> None:
     )
 
 
+def _is_error_record(record: dict[str, Any]) -> bool:
+    """这条结果算不算「系统级失败」——熔断只看这类，不把模型答错当故障。
+
+    单题异常（runner_exception）、LLM 调用失败（llm_error）、循环内部错误（internal_error）
+    说明环境/额度/网络出了问题；no_finish / max_steps / token_budget 是模型或预算行为，不算。
+    """
+    if record.get("error"):
+        return True
+    return record.get("stop_reason") in ("llm_error", "internal_error", "runner_exception")
+
+
 # ---------------- 主流程 ----------------
 def run_batch(
     batch_dir: str | Path,
@@ -255,12 +267,15 @@ def run_batch(
     resume: bool = False,
     force: bool = False,
     limit: int = 0,
+    max_consecutive_errors: int = 0,
     progress: Callable[[int, int, dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """跑一个批次。返回摘要（批次目录 / 快照指纹 / 本次与累计完成数 / 本次记录）。
 
     run_fn / settings / toolbox 可注入：单测不花 token、不碰真实语料就能验证
     续跑、快照冲突、故障注入和异常兜底。
+    max_consecutive_errors > 0 时启用熔断（step13）：连续这么多题系统级失败就停止本批，
+    剩余题不跑、留给 --resume；meta.json 的 aborted 字段记录熔断原因。
     """
     if resume and force:
         raise RunnerError("--resume 和 --force 不能同时使用")
@@ -328,6 +343,8 @@ def run_batch(
     t_all = time.perf_counter()
     new_records: list[dict[str, Any]] = []
     total = len(pending)
+    consecutive_errors = 0
+    abort: dict[str, Any] | None = None
 
     for index, task in enumerate(pending, 1):
         task_id = str(task["id"])
@@ -378,9 +395,28 @@ def run_batch(
         if progress:
             progress(index, total, task, record)
 
+        # 熔断：连续系统级失败达到阈值就停批，不再烧后面的题
+        if _is_error_record(record):
+            consecutive_errors += 1
+        else:
+            consecutive_errors = 0
+        if max_consecutive_errors and consecutive_errors >= max_consecutive_errors and index < total:
+            abort = {
+                "reason": "circuit_open",
+                "consecutive_errors": consecutive_errors,
+                "after_index": index,
+                "remaining": total - index,
+                "at": now_iso(),
+            }
+            break
+
     done_ids = sorted(done | {str(r["task_id"]) for r in new_records})
     meta["completed"] = done_ids
     meta["updated_at"] = now_iso()
+    if abort is not None:
+        meta["aborted"] = abort
+    else:
+        meta.pop("aborted", None)
     _write_meta(meta_path, meta)
 
     return {
@@ -392,6 +428,8 @@ def run_batch(
         "n_done_before": len(done),
         "n_run": len(new_records),
         "n_completed": len(done_ids),
+        "stopped_early": abort is not None,
+        "abort": abort,
         "elapsed_s": round(time.perf_counter() - t_all, 1),
         "records": new_records,
     }
@@ -410,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-id", default=None, help="默认 <profile>-<split>")
     ap.add_argument("--resume", action="store_true", help="续跑：跳过已完成的题")
     ap.add_argument("--force", action="store_true", help="覆盖已有批次（清空它的 results/traces）")
+    ap.add_argument("--max-consecutive-errors", type=int, default=0,
+                    help="熔断：连续 N 题系统级失败就停批（0 = 不熔断），剩余题可 --resume 续跑")
     args = ap.parse_args(argv)
 
     try:
@@ -435,7 +475,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run_batch(
             batch_dir, tasks, profile=profile, split=args.split,
-            resume=args.resume, force=args.force, limit=args.limit, progress=progress,
+            resume=args.resume, force=args.force, limit=args.limit,
+            max_consecutive_errors=args.max_consecutive_errors, progress=progress,
         )
     except (RunnerError, ConfigError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
@@ -446,6 +487,10 @@ def main(argv: list[str] | None = None) -> int:
         f"累计完成 {summary['n_completed']}/{summary['n_selected']}，"
         f"用时 {summary['elapsed_s']}s"
     )
+    if summary.get("stopped_early"):
+        a = summary["abort"]
+        print(f"⚠ 已熔断停止：连续 {a['consecutive_errors']} 题系统级失败，剩余 {a['remaining']} 题未跑；"
+              f"排查后加 --resume 续跑")
     print(f"配置指纹 {summary['snapshot_hash'][:12]} · 目录 {summary['batch_dir']}")
     print(f"下一步出报告：python -m harness.eval.report --batch {summary['batch_id']}")
     return 0

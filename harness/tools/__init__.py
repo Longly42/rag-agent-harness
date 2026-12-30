@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
+from harness.guard import PermissionPolicy
 from harness.sandbox import truncate_text, validate_arguments
 from harness.tools.base import Tool, ToolResult, failure
 from harness.tools.calc import CalcTool
@@ -16,6 +17,7 @@ __all__ = [
     "Tool",
     "ToolResult",
     "Toolbox",
+    "PermissionPolicy",
     "build_default_tools",
     "CalcTool",
     "FinishTool",
@@ -25,12 +27,14 @@ __all__ = [
 
 
 class Toolbox:
-    def __init__(self, tools: Iterable[Tool]):
+    def __init__(self, tools: Iterable[Tool], *, permission: PermissionPolicy | None = None):
         self._tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"工具重名：{tool.name}")
             self._tools[tool.name] = tool
+        # 权限策略（step13）：None = 不设限（保持原行为）；给策略后每个已知工具都先过 check()
+        self.permission = permission
 
     def names(self) -> list[str]:
         return list(self._tools)
@@ -59,6 +63,13 @@ class Toolbox:
         if not isinstance(parsed, dict):
             return failure("参数必须是 JSON 对象", error="invalid_arguments")
 
+        # 权限确认放在参数解析之后、schema 校验之前：确认回调看得见结构化参数，
+        # 被拒绝的调用也不会真的执行工具；拒绝结果照常回填给模型看。
+        if self.permission is not None:
+            denied = self.permission.check(name, parsed)
+            if denied is not None:
+                return failure(f"权限拒绝：{denied}", error="permission_denied")
+
         errors = validate_arguments(tool.parameters, parsed)
         if errors:
             return failure("参数校验失败：" + "；".join(errors), error="invalid_arguments", errors=errors)
@@ -78,13 +89,14 @@ class Toolbox:
         return result
 
 
-def build_default_tools(search_client: Any = None) -> Toolbox:
-    """四个默认工具；search_client 便于测试时注入假客户端。"""
+def build_default_tools(search_client: Any = None, *, permission: PermissionPolicy | None = None) -> Toolbox:
+    """四个默认工具；search_client / permission 便于测试与风控注入。"""
     return Toolbox(
         [
             SearchDocsTool(client=search_client),
             ReadSectionTool(),
             CalcTool(),
             FinishTool(),
-        ]
+        ],
+        permission=permission,
     )

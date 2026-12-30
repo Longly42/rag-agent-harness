@@ -446,3 +446,54 @@ def test_react_does_not_inject_reflection(monkeypatch, toolbox, tmp_path):
     assert [m["role"] for m in sent2] == ["system", "user", "assistant", "tool"]
     step1 = [e for e in read_trace(trace_path) if e["type"] == "step"][0]
     assert "reflection" not in step1
+
+
+
+# ---------------- 风控：单题调用预算（step13） ----------------
+def test_max_llm_calls_stops_with_call_budget(monkeypatch, toolbox, tmp_path):
+    responses = [
+        make_resp([ToolCall("c1", "search_docs", '{"query": "django cookie"}')]),
+        make_resp([finish_call("c2")]),
+    ]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "budget" / "trace.jsonl"
+
+    result = run_task(
+        "测试问题",
+        config=LoopConfig(max_llm_calls=1),
+        toolbox=toolbox,
+        settings=SETTINGS,
+        trace_path=trace_path,
+    )
+
+    assert result.finished is False
+    assert result.stop_reason == "call_budget"
+    assert result.steps == 1 and result.llm_calls == 1
+    assert len(state["calls"]) == 1, "第二次 LLM 调用根本不应发起"
+    events = read_trace(trace_path)
+    assert events[-1]["stop_reason"] == "call_budget" and events[-1]["finished"] is False
+
+
+def test_max_llm_calls_counts_plan_call(monkeypatch, toolbox, tmp_path):
+    responses = [make_resp(content="1. 先检索"), make_resp([finish_call("c1")])]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "budget_plan" / "trace.jsonl"
+
+    result = run_task(
+        "测试问题",
+        config=LoopConfig(control="plan_execute", max_llm_calls=1),
+        toolbox=toolbox,
+        settings=SETTINGS,
+        trace_path=trace_path,
+    )
+
+    assert result.stop_reason == "call_budget"
+    assert result.steps == 0 and result.llm_calls == 1
+    assert len(state["calls"]) == 1, "计划调用用完了预算，ReAct 一步都没跑"
+    events = read_trace(trace_path)
+    assert [e["type"] for e in events] == ["run_start", "plan", "run_end"]
+
+
+def test_negative_max_llm_calls_rejected():
+    with pytest.raises(ValueError):
+        LoopConfig(max_llm_calls=-1)

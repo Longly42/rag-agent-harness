@@ -32,6 +32,7 @@ from typing import Any
 
 from harness.config import ConfigError, Settings, get_settings
 from harness.context import ContextConfig, build_context, context_stats
+from harness.guard import CallBudget
 from harness.llm import LLMError, chat
 from harness.prompt import PROMPT_VERSION, build_messages, system_prompt_sha256
 from harness.tools import Toolbox, build_default_tools
@@ -66,10 +67,13 @@ class LoopConfig:
     max_tokens: int | None = None
     context: ContextConfig = ContextConfig()
     control: str = "react"          # E2 控制策略：react / plan_execute / reflect
+    max_llm_calls: int = 0          # 单题 LLM 调用上限（含计划调用）；0 = 不限
 
     def __post_init__(self) -> None:
         if self.control not in CONTROL_MODES:
             raise ValueError(f"control 必须是 {CONTROL_MODES} 之一，得到 {self.control!r}")
+        if self.max_llm_calls < 0:
+            raise ValueError("max_llm_calls 不能为负数")
 
 
 @dataclass
@@ -117,6 +121,7 @@ def _config_snapshot(settings: Settings, config: LoopConfig, toolbox: Toolbox) -
         "max_tokens": config.max_tokens,
         "max_steps": config.max_steps,
         "max_total_tokens": config.max_total_tokens,
+        "max_llm_calls": config.max_llm_calls,
         "control": config.control,
         "context": config.context.to_dict(),
         "tools": toolbox.names(),
@@ -176,6 +181,7 @@ def run_task(
     tool_specs = toolbox.specs()
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     llm_calls = 0
+    budget = CallBudget(max_calls=config.max_llm_calls)   # 风控：单题调用次数上限（step13）
     finished = False
     stop_reason = ""
     answer = ""
@@ -199,6 +205,9 @@ def run_task(
                 max_tokens=config.max_tokens,
                 settings=settings,
             )
+            budget.record({
+                "total_tokens": plan_res.usage.total_tokens,
+            })
             plan_usage = {
                 "prompt_tokens": plan_res.usage.prompt_tokens,
                 "completion_tokens": plan_res.usage.completion_tokens,
@@ -224,6 +233,7 @@ def run_task(
                 })
                 plan_event["injected"] = True
         except LLMError as exc:
+            budget.record(None)          # 失败的尝试也占一次调用预算
             plan_event["llm"] = {
                 "latency_ms": round((time.perf_counter() - t_plan) * 1000, 1),
                 "usage": None,
@@ -236,6 +246,9 @@ def run_task(
         for step in range(1, config.max_steps + 1):
             if usage_total["total_tokens"] >= config.max_total_tokens:
                 stop_reason = "token_budget"
+                break
+            if not budget.can_call():
+                stop_reason = "call_budget"
                 break
 
             steps = step
@@ -269,6 +282,7 @@ def run_task(
                     settings=settings,
                 )
             except LLMError as exc:
+                budget.record(None)
                 llm_ms = (time.perf_counter() - t_llm) * 1000
                 if writer:
                     writer.write(
@@ -301,6 +315,7 @@ def run_task(
             }
             for key in usage_total:
                 usage_total[key] += usage[key]
+            budget.record(usage)
 
             assistant_msg: dict[str, Any] = {"role": "assistant", "content": result.content or ""}
             if result.tool_calls:
@@ -463,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--token-budget", type=int, default=None)
+    parser.add_argument("--max-llm-calls", type=int, default=None, help="单题 LLM 调用上限（含计划调用；0 不限）")
     parser.add_argument("--no-trace", action="store_true", help="不写轨迹文件")
     args = parser.parse_args(argv)
 
@@ -489,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
         overrides["max_tokens"] = args.max_tokens
     if args.token_budget is not None:
         overrides["max_total_tokens"] = args.token_budget
+    if args.max_llm_calls is not None:
+        overrides["max_llm_calls"] = max(0, args.max_llm_calls)
     if overrides:
         config = replace(config, **overrides)
 

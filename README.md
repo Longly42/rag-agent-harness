@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）与 step 13 风控三件套（调用预算 / 熔断 / 工具权限确认）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -23,10 +23,11 @@
 - 报表 `harness/eval/report.py`：读批次目录、对每题轨迹调 `score_run` 打分，一条命令产出
   `report.json` + `report.md`（总览、按 kind、五类归因分布、逐题明细、失败题清单）
 
-已完成并离线验收（step 10–12，2026-12-29/30）：
+已完成并离线验收（step 10–13，2026-12-29/30）：
 
 - step 10 人工抽检 `harness/eval/audit.py`、step 11 批次对照 `harness/eval/compare.py`
 - **step 12 E2 控制策略**：`LoopConfig.control = react | plan_execute | reflect`（见下「E2 控制策略」）
+- **step 13 风控三件套**：`CallBudget` 调用预算 / `CircuitBreaker` 批次熔断 / `PermissionPolicy` 工具权限确认（见下「风控三件套」）
 
 接下来（都需要模型额度，本轮跳过）：
 
@@ -39,6 +40,7 @@
 harness/
   config.py / llm.py / prompt.py    # .env 配置、chat 封装、系统提示词
   loop.py                           # ReAct 循环：预算、提醒注入、循环检测、落轨迹、控制策略（E2）
+  guard.py                          # 风控三件套：CallBudget / CircuitBreaker / PermissionPolicy
   context.py / profile.py           # 上下文三策略 + yaml profile
   trace.py                          # JSONL 轨迹写入 / 回放 / 摘要
   sandbox.py                        # JSON Schema 子集校验 + 输出截断
@@ -58,7 +60,7 @@ eval/
   README.md                         # 字段说明 + 故障注入约定
 configs/                            # baseline / window / summary / e2-plan / e2-reflect.yaml
 scripts/                            # smoke_tools.py / smoke_run.py
-tests/                              # pytest（当前 157 passed）
+tests/                              # pytest（当前 169 passed）
 runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
 runs/batches/<batch_id>/            # 跑批产物：meta.json / results.jsonl / traces/（不入库）
 docs/PLAN.md                        # 模块规格、实验方案、排期
@@ -128,7 +130,7 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 | `reflect` | 某步有工具失败（`ok=false`）且未终止时，下一步前注入 `[harness 反思]` 用户消息（列出失败工具与错误码，要求先分析原因再行动）；该步轨迹 step 事件多 `reflection` 字段 | 0 次 LLM（提示注入） |
 
 - 轨迹：`run_start.config.control`、`run_end.llm_calls`（含计划调用）都落盘；`plan_execute` 多一条 `type=plan` 事件。
-- 快照：`build_snapshot.loop.control` 参与 config_hash —— **12-29 之前跑的旧批次快照没有 `control` 键**，续跑会报快照不一致，需新 `--batch-id` 或 `--force`；只读报表 / 对照不受影响。
+- 快照：`build_snapshot.loop` 新增 `control` 与 `max_llm_calls` 参与 config_hash —— **12-29 之前跑的旧批次快照没有这两个键**，续跑会报快照不一致，需新 `--batch-id` 或 `--force`；只读报表 / 对照不受影响。
 - 配置档案：`configs/e2-plan.yaml`、`configs/e2-reflect.yaml`（context 固定 `full`，与 baseline 只差 control）。
 - E2 三组对照（需模型额度，本轮未跑）：
 
@@ -137,6 +139,24 @@ python -m harness.eval.runner --profile configs\baseline.yaml --split dev --batc
 python -m harness.eval.runner --profile configs\e2-plan.yaml --split dev --batch-id e2-plan-dev
 python -m harness.eval.runner --profile configs\e2-reflect.yaml --split dev --batch-id e2-reflect-dev
 python -m harness.eval.compare --arm react=e2-react-dev --arm plan=e2-plan-dev --arm reflect=e2-reflect-dev --base react --out runs\compare\e2
+```
+
+## 风控三件套（step13）
+
+`harness/guard.py` 提供三个独立小件，分别接进 loop / runner / Toolbox；默认配置（0 / None）保持原行为不变：
+
+| 件 | 类 | 接入 | 行为 |
+| --- | --- | --- | --- |
+| 调用预算 | `CallBudget` | `loop.run_task`：`LoopConfig.max_llm_calls`（默认 0 不限；CLI `--max-llm-calls N`） | 每次 LLM 调用前检查（`plan_execute` 的计划调用也算 1 次），用完以 `stop_reason=call_budget` 收尾并落轨迹；token 上限仍走 `max_total_tokens` → `token_budget`。`run_end.llm_calls` 记实际调用次数 |
+| 熔断 | `CircuitBreaker` | `runner.run_batch(..., max_consecutive_errors=N)`（CLI `--max-consecutive-errors N`，默认 0 不熔断） | 连续 N 题系统级失败（`runner_exception` / `llm_error` / `internal_error` 或带 error 字段）就停批，剩余题不跑；`meta.json` 写 `aborted`、摘要 `stopped_early=true`，排查后 `--resume` 续跑。模型行为类结束（`no_finish` / `max_steps` / 预算超限）不算故障、不触发熔断 |
+| 权限确认 | `PermissionPolicy` | `Toolbox(..., permission=policy)` / `build_default_tools(permission=policy)` | `allow` 白名单 + `requires_confirm` 工具集合 + `confirm(name, args)` 回调；无回调 / 回调返回 False / 回调异常一律拒绝，返回 `ToolResult(ok=False, error="permission_denied")` 并照常回填给模型；被拒绝的调用不会真的执行工具。`Tool.requires_confirm` 标记高危工具 |
+
+```python
+from harness.guard import PermissionPolicy
+from harness.tools import build_default_tools
+
+policy = PermissionPolicy(requires_confirm={"finish"}, confirm=lambda name, args: False)
+toolbox = build_default_tools(permission=policy)   # finish 被拒绝：permission_denied
 ```
 
 ## 人工抽检（step10）

@@ -39,6 +39,7 @@ class Tool(ABC):
     parameters: dict[str, Any] = {}
     max_output_chars: int = 6000
     is_terminal: bool = False
+    requires_confirm: bool = False   # True 时执行前必须过 PermissionPolicy 的确认回调
 
     @abstractmethod
     def execute(self, arguments: dict[str, Any]) -> ToolResult:

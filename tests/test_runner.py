@@ -120,7 +120,7 @@ def test_snapshot_contains_config_prompt_and_tasks_hash():
     assert snap["profile"] == "fake"
     assert snap["model"] == "fake-model"
     assert snap["prompt_sha256"] == system_prompt_sha256()
-    assert snap["loop"] == {"max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None, "control": "react"}
+    assert snap["loop"] == {"max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None, "control": "react", "max_llm_calls": 0}
     assert snap["context"]["strategy"] == "full"
     assert snap["tools"] == ["search_docs", "finish"]
     assert snap["tasks_sha256"] == tasks_sha256(tasks)
@@ -317,3 +317,85 @@ def test_run_batch_wraps_fault_toolbox_per_task(tmp_path):
               settings=SETTINGS, toolbox=box)
     w2 = {c["task_id"]: c["toolbox"] for c in fake2.calls}["t5-d"]
     assert isinstance(w2, FaultInjectingToolbox) and w2 is not wrapper and w2.injected == 0
+
+
+
+# ---------------- 风控：批次熔断（step13） ----------------
+def test_circuit_breaker_stops_batch_and_resume_finishes(tmp_path):
+    profile = make_profile()
+    fixed = FakeRun()
+    calls: list[str] = []
+
+    def flaky_run(question, **kw):
+        tid = kw.get("task_id")
+        calls.append(tid)
+        if tid == "t1-a":
+            raise RuntimeError("额度用尽 / 模拟连续故障")
+        return fixed(question, **kw)
+
+    batch_dir = tmp_path / "batch-breaker"
+    summary = run_batch(
+        batch_dir, TASKS, profile=profile, split="dev", run_fn=flaky_run,
+        settings=SETTINGS, toolbox=Toolbox([]), max_consecutive_errors=1,
+    )
+
+    assert summary["stopped_early"] is True
+    assert summary["n_run"] == 1 and calls == ["t1-a"]      # 第二题（t3-b）没跑
+    assert summary["abort"]["reason"] == "circuit_open"
+    assert summary["abort"]["consecutive_errors"] == 1 and summary["abort"]["remaining"] == 1
+    meta = read_meta(batch_dir)
+    assert meta["completed"] == ["t1-a"]
+    assert meta["aborted"]["reason"] == "circuit_open"
+
+    # 续跑：补上剩下的 t3-b，aborted 标记清掉
+    summary2 = run_batch(
+        batch_dir, TASKS, profile=profile, split="dev",
+        run_fn=lambda q, **kw: fixed(q, **kw),
+        settings=SETTINGS, toolbox=Toolbox([]), resume=True, max_consecutive_errors=1,
+    )
+    assert summary2["stopped_early"] is False and summary2["n_run"] == 1
+    assert summary2["n_completed"] == 2
+    assert "aborted" not in read_meta(batch_dir)
+
+
+def test_circuit_breaker_resets_on_success(tmp_path):
+    profile = make_profile()
+    fixed = FakeRun()
+    failing = {"t1-a", "t4-c"}
+
+    def run_fn(question, **kw):
+        if kw.get("task_id") in failing:
+            raise RuntimeError("间歇故障")
+        return fixed(question, **kw)
+
+    summary = run_batch(
+        tmp_path / "batch-reset", TASKS, profile=profile, split="all", run_fn=run_fn,
+        settings=SETTINGS, toolbox=Toolbox([]), max_consecutive_errors=2,
+    )
+    # t1-a 失败 -> t3-b 成功（计数清零）-> t4-c 失败 -> t5-d 成功：从未连续 2 次
+    assert summary["stopped_early"] is False
+    assert summary["n_run"] == 4 and summary["n_completed"] == 4
+
+
+def test_circuit_breaker_ignores_model_behavior_stops(tmp_path):
+    """no_finish / max_steps 属于模型行为，不触发熔断。"""
+    profile = make_profile()
+    calls: list[str] = []
+
+    def bad_model(question, **kw):
+        calls.append(kw.get("task_id"))
+        tp = Path(kw["trace_path"])
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tp.write_text("", encoding="utf-8")
+        return RunResult(
+            run_id="r-" + kw["task_id"], task_id=kw["task_id"], finished=False,
+            stop_reason="no_finish", answer="", citations=[], steps=1,
+            usage_total={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            latency_ms=1.0, trace_path=str(tp),
+        )
+
+    summary = run_batch(
+        tmp_path / "batch-model-stop", TASKS, profile=profile, split="dev", run_fn=bad_model,
+        settings=SETTINGS, toolbox=Toolbox([]), max_consecutive_errors=1,
+    )
+    assert summary["stopped_early"] is False and summary["n_run"] == 2 and len(calls) == 2
