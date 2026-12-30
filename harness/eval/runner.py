@@ -148,6 +148,7 @@ def build_snapshot(
             "max_total_tokens": cfg.max_total_tokens,
             "temperature": cfg.temperature,
             "max_tokens": cfg.max_tokens,
+            "control": cfg.control,
         },
         "context": cfg.context.to_dict(),
         "tasks_sha256": tasks_sha256(tasks),

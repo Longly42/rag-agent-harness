@@ -337,3 +337,112 @@ def test_window_context_truncates_old_observations_in_prompt(monkeypatch, tmp_pa
     last_step = [e for e in events if e["type"] == "step"][-1]
     assert last_step["context"]["strategy"] == "window"
     assert last_step["context"]["chars_sent"] < last_step["context"]["chars_full"]
+
+
+# ---------------- E2 控制策略（step12） ----------------
+def test_invalid_control_rejected():
+    with pytest.raises(ValueError):
+        LoopConfig(control="smart")
+
+
+def test_plan_execute_plan_call_then_react(monkeypatch, toolbox, tmp_path):
+    responses = [
+        make_resp(content="1. 先检索 cookie 配置\n2. 用 finish 提交 [doc-1]"),
+        make_resp([finish_call("c1", "答案", ("doc-1",))]),
+    ]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "plan" / "trace.jsonl"
+
+    result = run_task(
+        "Django cookie 配置在哪",
+        config=LoopConfig(control="plan_execute"),
+        toolbox=toolbox,
+        settings=SETTINGS,
+        trace_path=trace_path,
+    )
+
+    assert result.finished is True and result.steps == 1
+    assert result.llm_calls == 2
+    assert result.usage_total["total_tokens"] == 30       # 计划一次 + ReAct 一次，都要计费
+    plan_call = state["calls"][0]
+    assert plan_call["tools"] is None, "计划调用必须不带工具"
+    sent_plan = state["messages"][0]
+    assert sent_plan[-1]["role"] == "user" and "执行计划" in sent_plan[-1]["content"]
+
+    sent_step = state["messages"][1]
+    assert sent_step[-2]["role"] == "assistant" and "先检索" in sent_step[-2]["content"]
+    assert sent_step[-1]["role"] == "user" and "[harness 计划]" in sent_step[-1]["content"]
+
+    events = read_trace(trace_path)
+    assert [e["type"] for e in events] == ["run_start", "plan", "step", "run_end"]
+    plan_ev = events[1]
+    assert plan_ev["injected"] is True and "先检索" in plan_ev["content"]
+    assert plan_ev["llm"]["error"] is None and plan_ev["llm"]["usage"]["total_tokens"] == 15
+    assert events[-1]["llm_calls"] == 2
+
+
+def test_plan_execute_degrades_when_plan_call_fails(monkeypatch, toolbox, tmp_path):
+    responses = [LLMError("plan boom"), make_resp([finish_call()])]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "plan_fail" / "trace.jsonl"
+
+    result = run_task(
+        "测试问题",
+        config=LoopConfig(control="plan_execute"),
+        toolbox=toolbox,
+        settings=SETTINGS,
+        trace_path=trace_path,
+    )
+
+    assert result.finished is True and result.steps == 1
+    assert result.llm_calls == 2
+    # 计划失败不注入计划，ReAct 第一步仍只有 system + user
+    assert [m["role"] for m in state["messages"][1]] == ["system", "user"]
+    events = read_trace(trace_path)
+    plan_ev = [e for e in events if e["type"] == "plan"][0]
+    assert plan_ev["injected"] is False and "plan boom" in plan_ev["llm"]["error"]
+    assert plan_ev["llm"]["usage"] is None
+
+
+def test_reflect_injects_after_tool_failure(monkeypatch, toolbox, tmp_path):
+    responses = [
+        make_resp([ToolCall("c1", "ghost_tool", "{}")]),
+        make_resp([finish_call("c2", "答案", ("doc-1",))]),
+    ]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "reflect" / "trace.jsonl"
+
+    result = run_task(
+        "测试问题",
+        config=LoopConfig(control="reflect"),
+        toolbox=toolbox,
+        settings=SETTINGS,
+        trace_path=trace_path,
+    )
+
+    assert result.finished is True and result.steps == 2
+    sent2 = state["messages"][1]
+    assert [m["role"] for m in sent2] == ["system", "user", "assistant", "tool", "user"]
+    assert "[harness 反思]" in sent2[-1]["content"] and "ghost_tool" in sent2[-1]["content"]
+
+    events = read_trace(trace_path)
+    step1 = [e for e in events if e["type"] == "step"][0]
+    assert step1["tool_calls"][0]["result"]["ok"] is False
+    assert step1["reflection"].startswith("[harness 反思]") and "ghost_tool" in step1["reflection"]
+
+
+def test_react_does_not_inject_reflection(monkeypatch, toolbox, tmp_path):
+    responses = [
+        make_resp([ToolCall("c1", "ghost_tool", "{}")]),
+        make_resp([finish_call("c2", "答案", ("doc-1",))]),
+    ]
+    state = install(monkeypatch, responses)
+    trace_path = tmp_path / "react" / "trace.jsonl"
+
+    result = run_task("测试问题", toolbox=toolbox, settings=SETTINGS, trace_path=trace_path)
+
+    assert result.finished is True and result.steps == 2
+    sent2 = state["messages"][1]
+    assert [m["role"] for m in sent2] == ["system", "user", "assistant", "tool"]
+    step1 = [e for e in read_trace(trace_path) if e["type"] == "step"][0]
+    assert "reflection" not in step1

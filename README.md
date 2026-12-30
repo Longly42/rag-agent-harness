@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 9（报表 report）已完成；step 10 人工抽检（`harness/eval/audit.py`）与 step 11 批次对照框架（`harness/eval/compare.py`，E1–E3 共用）已完成并离线验收；baseline 与 E1 实跑待百炼额度恢复（截止 2026-12-29 key 返回 403 `insufficient_quota`）；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -23,18 +23,22 @@
 - 报表 `harness/eval/report.py`：读批次目录、对每题轨迹调 `score_run` 打分，一条命令产出
   `report.json` + `report.md`（总览、按 kind、五类归因分布、逐题明细、失败题清单）
 
-接下来：
+已完成并离线验收（step 10–12，2026-12-29/30）：
 
-- step 10：baseline 实跑（`python -m harness.eval.runner --profile configs\baseline.yaml --split dev`，待额度恢复）+ 人工抽检（工具已就绪，见下节）
-- step 11–13：E1 上下文策略、E2 控制策略、E3 RAG 接法——对照框架 `harness/eval/compare.py` 已就绪，待 E1 三组批次实跑后出表
-- step 14：E4 两轮改动日志 + README / DESIGN 收尾
+- step 10 人工抽检 `harness/eval/audit.py`、step 11 批次对照 `harness/eval/compare.py`
+- **step 12 E2 控制策略**：`LoopConfig.control = react | plan_execute | reflect`（见下「E2 控制策略」）
+
+接下来（都需要模型额度，本轮跳过）：
+
+- baseline / E1 / E2 真实跑批与人工抽检（工具与配置均已就绪）
+- E3 RAG 接法、E4 两轮改动日志 + DESIGN 收尾
 
 ## 目录
 
 ```text
 harness/
   config.py / llm.py / prompt.py    # .env 配置、chat 封装、系统提示词
-  loop.py                           # ReAct 循环：预算、提醒注入、循环检测、落轨迹
+  loop.py                           # ReAct 循环：预算、提醒注入、循环检测、落轨迹、控制策略（E2）
   context.py / profile.py           # 上下文三策略 + yaml profile
   trace.py                          # JSONL 轨迹写入 / 回放 / 摘要
   sandbox.py                        # JSON Schema 子集校验 + 输出截断
@@ -52,9 +56,9 @@ harness/
 eval/
   tasks.jsonl                       # 40 条任务
   README.md                         # 字段说明 + 故障注入约定
-configs/                            # baseline.yaml / window.yaml / summary.yaml
+configs/                            # baseline / window / summary / e2-plan / e2-reflect.yaml
 scripts/                            # smoke_tools.py / smoke_run.py
-tests/                              # pytest（当前 140 passed）
+tests/                              # pytest（当前 157 passed）
 runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
 runs/batches/<batch_id>/            # 跑批产物：meta.json / results.jsonl / traces/（不入库）
 docs/PLAN.md                        # 模块规格、实验方案、排期
@@ -112,6 +116,28 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 - 输出 `compare.json` + `compare.md`：总览（各组 profile / context / 批次 / 题数）、指标对照表（多轮时给均值与跨轮极差 `max-min`）、**相对基线变化**（比率类给百分点 pp，数值类给绝对差 + 相对百分比）、E1 的 token 降幅 / 成功率 / 引用命中 / P50 时延专项表。
 - 公平性校验：所有批次必须同一任务集（`snapshot.tasks_sha256` 与 split 相同），同组内 profile / context / 模型必须一致，否则直接报错；跨组 model / prompt_sha256 不同不拒绝，但写进 warnings 并在报告顶部「⚠ 公平性提醒」标出。
 - 指标口径完全复用 `harness.eval.report`（`aggregate`），`report.py` 一行未改。
+
+### E2 控制策略（step12）
+
+`configs/*.yaml` 的 `loop.control` 控制执行策略（默认 `react`，与之前行为一致；系统提示词不动，`prompt_sha256` 不变）：
+
+| 值 | 行为 | 额外成本 |
+| --- | --- | --- |
+| `react` | 单步 ReAct：每步看 observation 再决定下一步 | 基线 |
+| `plan_execute` | 进循环前先调一次**无工具** LLM 写 2~4 条执行计划，把计划（assistant）和一句 `[harness 计划]` 提示注入 messages 再进入 ReAct；计划调用计入 token 预算；计划调用失败只在轨迹记 `type=plan` 事件（`injected=false`）并退化为 react，不拦链路 | +1 次 LLM |
+| `reflect` | 某步有工具失败（`ok=false`）且未终止时，下一步前注入 `[harness 反思]` 用户消息（列出失败工具与错误码，要求先分析原因再行动）；该步轨迹 step 事件多 `reflection` 字段 | 0 次 LLM（提示注入） |
+
+- 轨迹：`run_start.config.control`、`run_end.llm_calls`（含计划调用）都落盘；`plan_execute` 多一条 `type=plan` 事件。
+- 快照：`build_snapshot.loop.control` 参与 config_hash —— **12-29 之前跑的旧批次快照没有 `control` 键**，续跑会报快照不一致，需新 `--batch-id` 或 `--force`；只读报表 / 对照不受影响。
+- 配置档案：`configs/e2-plan.yaml`、`configs/e2-reflect.yaml`（context 固定 `full`，与 baseline 只差 control）。
+- E2 三组对照（需模型额度，本轮未跑）：
+
+```powershell
+python -m harness.eval.runner --profile configs\baseline.yaml --split dev --batch-id e2-react-dev
+python -m harness.eval.runner --profile configs\e2-plan.yaml --split dev --batch-id e2-plan-dev
+python -m harness.eval.runner --profile configs\e2-reflect.yaml --split dev --batch-id e2-reflect-dev
+python -m harness.eval.compare --arm react=e2-react-dev --arm plan=e2-plan-dev --arm reflect=e2-reflect-dev --base react --out runs\compare\e2
+```
 
 ## 人工抽检（step10）
 

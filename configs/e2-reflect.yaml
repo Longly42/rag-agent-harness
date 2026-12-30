@@ -1,0 +1,8 @@
+name: e2-reflect
+loop:
+  max_steps: 8
+  max_total_tokens: 40000
+  temperature: 0.0
+  control: reflect
+context:
+  strategy: full

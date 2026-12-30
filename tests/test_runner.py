@@ -120,7 +120,7 @@ def test_snapshot_contains_config_prompt_and_tasks_hash():
     assert snap["profile"] == "fake"
     assert snap["model"] == "fake-model"
     assert snap["prompt_sha256"] == system_prompt_sha256()
-    assert snap["loop"] == {"max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None}
+    assert snap["loop"] == {"max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None, "control": "react"}
     assert snap["context"]["strategy"] == "full"
     assert snap["tools"] == ["search_docs", "finish"]
     assert snap["tasks_sha256"] == tasks_sha256(tasks)

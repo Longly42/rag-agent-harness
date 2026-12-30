@@ -33,6 +33,16 @@ def test_load_window_and_summary():
     assert len({window.loop.context.to_dict().__str__(), summary.loop.context.to_dict().__str__()}) == 2
 
 
+def test_e2_control_profiles():
+    plan = load_profile(CONFIGS / "e2-plan.yaml")
+    assert plan.name == "e2-plan" and plan.loop.control == "plan_execute"
+    assert plan.loop.context.strategy == "full"
+    reflect = load_profile(CONFIGS / "e2-reflect.yaml")
+    assert reflect.name == "e2-reflect" and reflect.loop.control == "reflect"
+    base = load_profile(CONFIGS / "baseline.yaml")
+    assert base.loop.control == "react"
+
+
 def test_name_defaults_to_stem(tmp_path):
     path = tmp_path / "my_profile.yaml"
     path.write_text("loop:\n  max_steps: 5\n", encoding="utf-8")
@@ -59,6 +69,7 @@ def test_empty_yaml_uses_defaults(tmp_path):
         "context:\n  keep_steps: 0\n",
         "loop: [1, 2]\n",
         "context: not-a-map\n",
+        "loop:\n  control: smart\n",
     ],
 )
 def test_invalid_profiles(tmp_path, content):

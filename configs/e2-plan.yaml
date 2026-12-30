@@ -1,0 +1,8 @@
+name: e2-plan
+loop:
+  max_steps: 8
+  max_total_tokens: 40000
+  temperature: 0.0
+  control: plan_execute
+context:
+  strategy: full

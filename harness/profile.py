@@ -14,7 +14,7 @@ import yaml
 from harness.context import ContextConfig
 from harness.loop import LoopConfig
 
-_LOOP_KEYS = {"max_steps", "max_total_tokens", "temperature", "max_tokens"}
+_LOOP_KEYS = {"max_steps", "max_total_tokens", "temperature", "max_tokens", "control"}
 _CONTEXT_KEYS = {"strategy", "keep_steps", "old_obs_chars", "summary_obs_chars", "summary_max_chars"}
 
 

@@ -9,6 +9,11 @@
      - 同工具同参连续重复 REPEAT_LIMIT 次 → 判循环终止
   5. 写一步轨迹；停下或进入下一轮
 
+控制策略（LoopConfig.control，E2 对照用，默认 react 与原行为一致）：
+  react         上面就是完整流程（单步 ReAct）
+  plan_execute  进入循环前先调一次无工具 LLM 写执行计划，写进 messages 再开始 ReAct
+  reflect       工具调用失败时，在下一步前注入一句反思提示（先分析原因再行动）
+
 命令行：
   python -m harness.loop "Django 登录后跳回登录页不报错，常见原因是什么？"
 """
@@ -36,6 +41,22 @@ from harness.trace import TraceWriter, config_hash, now_iso
 RUNS_DIR = Path(__file__).resolve().parents[1] / "runs"
 REPEAT_LIMIT = 3  # 同工具同参连续调用达到这个次数，判为陷入循环
 
+# E2 控制策略（step12）：同一套工具、同一份系统提示词，只换「怎么指挥模型用工具」。
+#   react         单步 ReAct：每一步看 observation 再决定下一步（原行为，默认）
+#   plan_execute  先用一次无工具的 LLM 调用写出简短计划，把计划放进对话再进入 ReAct
+#   reflect       工具调用失败后，下一步前注入一句结构化反思提示（分析原因再行动）
+CONTROL_MODES = ("react", "plan_execute", "reflect")
+
+PLAN_INSTRUCTION = (
+    "先不要调用任何工具，也不要直接回答问题。请写出一个简短的执行计划（2~4 条编号要点）："
+    "① 准备用哪些检索关键词/文档方向；② 哪里需要 read_section 读原文或 calc 计算；"
+    "③ 准备如何用 finish 提交结论与引用。只输出计划本身。"
+)
+REFLECT_INSTRUCTION = (
+    "[harness 反思] 上一步有工具调用失败（{failed}）。请先用一句话分析失败原因"
+    "（工具选错 / 参数写错 / 问题理解偏差），再决定下一步；不要原样重复刚才失败的调用。"
+)
+
 
 @dataclass(frozen=True)
 class LoopConfig:
@@ -44,6 +65,11 @@ class LoopConfig:
     temperature: float = 0.0
     max_tokens: int | None = None
     context: ContextConfig = ContextConfig()
+    control: str = "react"          # E2 控制策略：react / plan_execute / reflect
+
+    def __post_init__(self) -> None:
+        if self.control not in CONTROL_MODES:
+            raise ValueError(f"control 必须是 {CONTROL_MODES} 之一，得到 {self.control!r}")
 
 
 @dataclass
@@ -60,6 +86,7 @@ class RunResult:
     )
     latency_ms: float = 0.0
     trace_path: str | None = None
+    llm_calls: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +100,7 @@ class RunResult:
             "usage_total": self.usage_total,
             "latency_ms": self.latency_ms,
             "trace_path": self.trace_path,
+            "llm_calls": self.llm_calls,
         }
 
 
@@ -89,6 +117,7 @@ def _config_snapshot(settings: Settings, config: LoopConfig, toolbox: Toolbox) -
         "max_tokens": config.max_tokens,
         "max_steps": config.max_steps,
         "max_total_tokens": config.max_total_tokens,
+        "control": config.control,
         "context": config.context.to_dict(),
         "tools": toolbox.names(),
     }
@@ -146,6 +175,7 @@ def run_task(
     messages: list[dict[str, Any]] = build_messages(question)
     tool_specs = toolbox.specs()
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    llm_calls = 0
     finished = False
     stop_reason = ""
     answer = ""
@@ -153,6 +183,54 @@ def run_task(
     steps = 0
     last_sig: tuple[str, str] | None = None
     repeat = 0
+
+    # E2 控制策略 plan_execute：正式进入 ReAct 之前，先花一次无工具调用写计划。
+    # 计划写进 messages（assistant 计划 + 一句 harness 提示），后续每一步都看得到；
+    # 计划调用本身也计入 usage_total，预算照常生效；计划失败只记轨迹、不拦链路。
+    if config.control == "plan_execute":
+        plan_messages = [*messages, {"role": "user", "content": PLAN_INSTRUCTION}]
+        t_plan = time.perf_counter()
+        plan_event: dict[str, Any] = {"type": "plan", "ts": now_iso(), "content": "", "injected": False}
+        try:
+            llm_calls += 1
+            plan_res = chat(
+                plan_messages,
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+                settings=settings,
+            )
+            plan_usage = {
+                "prompt_tokens": plan_res.usage.prompt_tokens,
+                "completion_tokens": plan_res.usage.completion_tokens,
+                "total_tokens": plan_res.usage.total_tokens,
+            }
+            for key in usage_total:
+                usage_total[key] += plan_usage[key]
+            plan_text = (plan_res.content or "").strip()
+            plan_event["content"] = plan_text
+            plan_event["llm"] = {
+                "latency_ms": round((time.perf_counter() - t_plan) * 1000, 1),
+                "usage": plan_usage,
+                "error": None,
+            }
+            if plan_text:
+                messages.append({"role": "assistant", "content": plan_text})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "[harness 计划] 已记录上面的执行计划，现在按计划调用工具执行；"
+                        "如果计划与实际证据不符，以工具返回的结果为准调整。"
+                    ),
+                })
+                plan_event["injected"] = True
+        except LLMError as exc:
+            plan_event["llm"] = {
+                "latency_ms": round((time.perf_counter() - t_plan) * 1000, 1),
+                "usage": None,
+                "error": str(exc),
+            }
+        if writer:
+            writer.write(plan_event)
 
     try:
         for step in range(1, config.max_steps + 1):
@@ -181,6 +259,7 @@ def run_task(
             ctx_info = context_stats(messages, sent_messages, config.context.strategy)
 
             t_llm = time.perf_counter()
+            llm_calls += 1
             try:
                 result = chat(
                     sent_messages,
@@ -307,6 +386,18 @@ def run_task(
                 if tool is not None and tool.is_terminal and tool_result.ok:
                     terminal = tool_result
 
+            # E2 控制策略 reflect：本步有工具失败且还没结束 -> 下一步前注入一句反思提示
+            if config.control == "reflect" and terminal is None:
+                failed = [
+                    f"{c['name']}（{(c.get('result') or {}).get('meta', {}).get('error') or '失败'}）"
+                    for c in step_event["tool_calls"]
+                    if not (c.get("result") or {}).get("ok")
+                ]
+                if failed:
+                    reflection = REFLECT_INSTRUCTION.format(failed="、".join(failed))
+                    messages.append({"role": "user", "content": reflection})
+                    step_event["reflection"] = reflection
+
             if terminal is not None:
                 finished = True
                 answer = str(terminal.meta.get("answer", ""))
@@ -342,6 +433,7 @@ def run_task(
                     "answer": answer,
                     "citations": citations,
                     "usage_total": usage_total,
+                    "llm_calls": llm_calls,
                     "latency_ms": round(latency_ms, 1),
                 }
             )
@@ -358,6 +450,7 @@ def run_task(
         usage_total=usage_total,
         latency_ms=round(latency_ms, 1),
         trace_path=trace_file,
+        llm_calls=llm_calls,
     )
 
 
