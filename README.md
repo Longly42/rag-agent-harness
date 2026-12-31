@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）、step 13 风控三件套（调用预算 / 熔断 / 工具权限确认）与 step 14 E3 固定 RAG 单次检索基线（`pipeline: fixed_rag`）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）、step 13 风控三件套（调用预算 / 熔断 / 工具权限确认）与 step 14 E3 固定 RAG 单次检索基线（`pipeline: fixed_rag`）已实现并单测覆盖；step 15 补齐 [docs/DESIGN.md](docs/DESIGN.md) 与 [docs/E4.md](docs/E4.md)；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -23,17 +23,18 @@
 - 报表 `harness/eval/report.py`：读批次目录、对每题轨迹调 `score_run` 打分，一条命令产出
   `report.json` + `report.md`（总览、按 kind、五类归因分布、逐题明细、失败题清单）
 
-已完成并离线验收（step 10–14，2026-12-29/31）：
+已完成并离线验收（step 10–15，2026-12-29/31）：
 
 - step 10 人工抽检 `harness/eval/audit.py`、step 11 批次对照 `harness/eval/compare.py`
 - **step 12 E2 控制策略**：`LoopConfig.control = react | plan_execute | reflect`（见下「E2 控制策略」）
 - **step 13 风控三件套**：`CallBudget` 调用预算 / `CircuitBreaker` 批次熔断 / `PermissionPolicy` 工具权限确认（见下「风控三件套」）
 - **step 14 E3 固定 RAG 单次检索基线**：`LoopConfig.pipeline = agent | fixed_rag`（见下「E3 固定 RAG 单次检索」），compare 增加 `--kind` 筛选
+- **step 15 文档收尾**：`docs/DESIGN.md`（架构 / 关键决策 / 评测口径 / 实验矩阵）+ `docs/E4.md`（改动日志协议与模板）
 
 接下来（都需要模型额度，本轮跳过）：
 
 - E1 三组已在 12-29 跑过 dev 30 题（本机 `runs/batches/`，不入库）；E2 / E3 真实跑批与人工抽检待跑（工具与配置均已就绪）
-- E4 两轮改动日志 + DESIGN 收尾
+- E4 两轮改动日志（协议与模板见 `docs/E4.md`）待跑
 
 ## 目录
 
@@ -66,6 +67,8 @@ tests/                              # pytest（当前 179 passed）
 runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
 runs/batches/<batch_id>/            # 跑批产物：meta.json / results.jsonl / traces/（不入库）
 docs/PLAN.md                        # 模块规格、实验方案、排期
+docs/DESIGN.md                      # 设计说明：分层、关键决策、评测口径、实验矩阵
+docs/E4.md                          # E4 改动日志协议与模板（待跑）
 ```
 
 目录名 `eval` 是 Python 关键字，不能当包名，所以评测代码放在 `harness/eval/`，数据仍在 `eval/`。
@@ -245,7 +248,7 @@ print(score["result"]["success"], score["primary_failure"])
 | W3 | E1–E3 对照实验 + E4 改动日志 + 文档 | 实验表齐全；干净 venv 可复现；指标填实 |
 | W4（可选） | 回放页 / Docker 沙箱 / Coding Agent 支线 | 能演示，不影响主线交付 |
 
-模块规格、任务集设计、实验方案、风险应对见 [docs/PLAN.md](docs/PLAN.md)，任务字段见 [eval/README.md](eval/README.md)。
+模块规格、任务集设计、实验方案、风险应对见 [docs/PLAN.md](docs/PLAN.md)；设计说明见 [docs/DESIGN.md](docs/DESIGN.md)，任务字段见 [eval/README.md](eval/README.md)。
 
 ## 不做的
 
