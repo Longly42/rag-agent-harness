@@ -50,7 +50,7 @@ from typing import Any, Callable
 from harness.config import ConfigError, Settings, get_settings
 from harness.loop import LoopConfig, RunResult, run_task
 from harness.profile import Profile, ProfileError, load_profile
-from harness.prompt import PROMPT_VERSION, system_prompt_sha256
+from harness.prompt import prompt_meta
 from harness.tools import Toolbox, build_default_tools
 from harness.tools.base import ToolResult
 from harness.trace import config_hash, now_iso
@@ -138,11 +138,12 @@ def build_snapshot(
 ) -> dict[str, Any]:
     """批次配置快照。tasks 传的是 split 过滤后的全量任务（不含 done/limit 裁剪）。"""
     cfg: LoopConfig = profile.loop
+    prompt_version, prompt_sha = prompt_meta(cfg.pipeline)
     snap: dict[str, Any] = {
         "profile": profile.name,
         "model": model,
-        "prompt_version": PROMPT_VERSION,
-        "prompt_sha256": system_prompt_sha256(),
+        "prompt_version": prompt_version,
+        "prompt_sha256": prompt_sha,
         "loop": {
             "max_steps": cfg.max_steps,
             "max_total_tokens": cfg.max_total_tokens,
@@ -150,6 +151,7 @@ def build_snapshot(
             "max_tokens": cfg.max_tokens,
             "control": cfg.control,
             "max_llm_calls": cfg.max_llm_calls,
+            "pipeline": cfg.pipeline,
         },
         "context": cfg.context.to_dict(),
         "tasks_sha256": tasks_sha256(tasks),

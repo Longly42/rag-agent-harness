@@ -1,0 +1,6 @@
+name: e3-fixed-rag
+loop:
+  pipeline: fixed_rag
+  temperature: 0.0
+context:
+  strategy: full

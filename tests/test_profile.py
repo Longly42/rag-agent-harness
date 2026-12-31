@@ -41,6 +41,14 @@ def test_e2_control_profiles():
     assert reflect.name == "e2-reflect" and reflect.loop.control == "reflect"
     base = load_profile(CONFIGS / "baseline.yaml")
     assert base.loop.control == "react"
+    assert base.loop.pipeline == "agent"
+
+
+def test_e3_fixed_rag_profile():
+    fixed = load_profile(CONFIGS / "e3-fixed-rag.yaml")
+    assert fixed.name == "e3-fixed-rag"
+    assert fixed.loop.pipeline == "fixed_rag"
+    assert fixed.loop.context.strategy == "full"
 
 
 def test_name_defaults_to_stem(tmp_path):
@@ -70,6 +78,7 @@ def test_empty_yaml_uses_defaults(tmp_path):
         "loop: [1, 2]\n",
         "context: not-a-map\n",
         "loop:\n  control: smart\n",
+        "loop:\n  pipeline: magic\n",
     ],
 )
 def test_invalid_profiles(tmp_path, content):

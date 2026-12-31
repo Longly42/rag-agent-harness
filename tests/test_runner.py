@@ -18,7 +18,7 @@ from harness.eval.runner import (
 )
 from harness.loop import LoopConfig, RunResult
 from harness.profile import Profile
-from harness.prompt import system_prompt_sha256
+from harness.prompt import FIXED_RAG_PROMPT_VERSION, fixed_rag_prompt_sha256, system_prompt_sha256
 from harness.tools import Toolbox
 from harness.tools.base import Tool, ToolResult, success
 from harness.trace import config_hash
@@ -120,11 +120,23 @@ def test_snapshot_contains_config_prompt_and_tasks_hash():
     assert snap["profile"] == "fake"
     assert snap["model"] == "fake-model"
     assert snap["prompt_sha256"] == system_prompt_sha256()
-    assert snap["loop"] == {"max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None, "control": "react", "max_llm_calls": 0}
+    assert snap["loop"] == {
+        "max_steps": 8, "max_total_tokens": 40000, "temperature": 0.0, "max_tokens": None,
+        "control": "react", "max_llm_calls": 0, "pipeline": "agent",
+    }
     assert snap["context"]["strategy"] == "full"
     assert snap["tools"] == ["search_docs", "finish"]
     assert snap["tasks_sha256"] == tasks_sha256(tasks)
     assert snap["tasks_count"] == 2 and snap["split"] == "dev"
+
+
+def test_snapshot_for_fixed_rag_uses_its_own_prompt():
+    profile = Profile(name="e3-fixed-rag", loop=LoopConfig(pipeline="fixed_rag"))
+    snap = build_snapshot(profile, TASKS, model="fake-model", split="dev", tools=["search_docs", "finish"])
+    assert snap["loop"]["pipeline"] == "fixed_rag"
+    assert snap["prompt_version"] == FIXED_RAG_PROMPT_VERSION
+    assert snap["prompt_sha256"] == fixed_rag_prompt_sha256()
+    assert snap["prompt_sha256"] != system_prompt_sha256()
 
 
 def test_tasks_sha256_is_stable_and_sensitive():

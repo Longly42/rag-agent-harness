@@ -145,8 +145,12 @@ def compare_arms(
     base: str,
     tasks: list[dict[str, Any]],
     corpus: Any = None,
+    kinds: list[str] | None = None,
 ) -> dict[str, Any]:
-    """对多组批次打分并汇总对照。返回可直接落盘为 compare.json 的字典。"""
+    """对多组批次打分并汇总对照。返回可直接落盘为 compare.json 的字典。
+
+    kinds 非空时只把这些 kind 写进说明（筛题由调用方完成，这里只记录口径）。
+    """
     if base not in arm_batches:
         raise CompareError(f"--base {base!r} 不在 --arm 组里：{list(arm_batches)}")
     if len(arm_batches) < 2:
@@ -230,7 +234,7 @@ def compare_arms(
         deltas[label] = d
 
     first_arm = arms_out[base]
-    return {
+    out = {
         "generated_at": now_iso(),
         "base": base,
         "arms": arms_out,
@@ -244,6 +248,12 @@ def compare_arms(
             f"基线组上下文策略：{first_arm['context_strategy']}",
         ],
     }
+    if kinds:
+        out["kinds"] = sorted(kinds)
+        out["notes"].append(
+            f"只统计 kind={'/'.join(sorted(kinds))} 的 {len(tasks)} 题；sha256 仍是整批快照的"
+        )
+    return out
 
 
 # ---------------- 渲染 ----------------
@@ -285,6 +295,8 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines.append(f"- 基线组：`{base}`")
     lines.append(f"- 任务集：{result['tasks']['count']} 题 · split `{result['tasks']['split']}` · "
                  f"sha256 `{str(result['tasks']['sha256'])[:12]}`")
+    if result.get("kinds"):
+        lines.append(f"- 任务类型筛选：`{','.join(result['kinds'])}`（只统计该类题）")
     for label in labels:
         a = arms[label]
         lines.append(f"- `{label}`：profile `{a['profile']}` · context `{a['context_strategy']}` · "
@@ -370,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="实验组，格式 组名=批次id[,批次id...]；可重复；至少两组")
     ap.add_argument("--base", required=True, help="基线组名（必须是某个 --arm 的组名）")
     ap.add_argument("--tasks", default=str(TASKS_PATH))
+    ap.add_argument("--kind", default="", help="只统计指定任务类型（如 multi_hop），多个用逗号分隔")
     ap.add_argument("--out", default="", help="输出目录（默认 runs/compare/<时间戳>）")
     args = ap.parse_args(argv)
 
@@ -381,7 +394,12 @@ def main(argv: list[str] | None = None) -> int:
                 raise CompareError(f"组名重复：{label!r}")
             arm_batches[label] = batches
         tasks = load_tasks(Path(args.tasks))
-        result = compare_arms(arm_batches, base=args.base, tasks=tasks)
+        kinds = [k.strip() for k in args.kind.split(",") if k.strip()]
+        if kinds:
+            tasks = [t for t in tasks if t.get("kind") in kinds]
+            if not tasks:
+                raise CompareError(f"--kind {args.kind!r} 没有匹配的任务")
+        result = compare_arms(arm_batches, base=args.base, tasks=tasks, kinds=kinds or None)
     except (CompareError, RunnerError, FileNotFoundError) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 1

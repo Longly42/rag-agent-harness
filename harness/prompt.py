@@ -37,3 +37,35 @@ def build_messages(question: str) -> list[dict[str, Any]]:
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
+
+
+# ---------------- E3 固定 RAG 单次检索（step14） ----------------
+# 「原固定 RAG」：harness 先做一次检索，把资料拼进 user 消息，模型只生成一次、调用 finish 提交。
+# 和 Agent 的区别是接法（有没有工具循环），所以系统提示词也单独一份。
+FIXED_RAG_PROMPT_VERSION = "fixed_rag_v1"
+
+FIXED_RAG_SYSTEM_PROMPT = """你是一个基于官方文档语料回答问题的检索增强助手。系统已经针对问题做了一次检索，资料附在用户消息里。你只能依据这些资料作答，不能凭记忆编造。
+
+要求：
+1. 只使用给出的资料；资料没有提到的内容不要补充，不要编造 chunk_id 或链接。
+2. 简洁、直接地回答问题；不要复述检索过程。
+3. 必须调用 finish 提交：answer 是给用户的最终回答，citations 是实际支撑结论的 chunk_id 列表（只能来自资料，没用到就不写）。
+4. 如果资料中没有足够信息，answer 直接说明「文档中没有找到相关信息」，citations 传空数组 []，不要硬答。"""
+
+
+def fixed_rag_prompt_sha256() -> str:
+    return prompt_hash(FIXED_RAG_SYSTEM_PROMPT)
+
+
+def prompt_meta(pipeline: str = "agent") -> tuple[str, str]:
+    """按接法返回 (prompt_version, prompt_sha256)，写进快照和轨迹。"""
+    if pipeline == "fixed_rag":
+        return FIXED_RAG_PROMPT_VERSION, fixed_rag_prompt_sha256()
+    return PROMPT_VERSION, system_prompt_sha256()
+
+
+def build_fixed_rag_messages(question: str, material: str) -> list[dict[str, Any]]:
+    return [
+        {"role": "system", "content": FIXED_RAG_SYSTEM_PROMPT},
+        {"role": "user", "content": f"问题：{question}\n\n以下是检索到的资料：\n{material}"},
+    ]

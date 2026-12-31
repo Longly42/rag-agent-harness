@@ -234,3 +234,63 @@ def test_cli_writes_outputs(tmp_path, monkeypatch):
     # 输入错误 -> 返回 1
     assert compare.main(["--arm", f"full={full_a}", "--arm", f"window={window}",
                          "--base", "nope", "--tasks", str(tasks_path)]) == 1
+
+
+def test_cli_kind_filter_counts_only_that_kind(tmp_path, monkeypatch):
+    full_a, full_b, window, summary = _three_arms(tmp_path)
+    monkeypatch.setattr(compare, "score_batch",
+                        lambda bdir, tasks, corpus=None: score_batch(bdir, tasks, corpus=CORPUS))
+    tasks_path = tmp_path / "tasks.jsonl"
+    tasks_path.write_text("\n".join(json.dumps(t, ensure_ascii=False) for t in TASKS) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out-kind"
+
+    rc = compare.main([
+        "--arm", f"full={full_a}",
+        "--arm", f"window={window}",
+        "--base", "full",
+        "--tasks", str(tasks_path),
+        "--kind", "multi_hop",
+        "--out", str(out_dir),
+    ])
+    assert rc == 0
+    saved = json.loads((out_dir / "compare.json").read_text(encoding="utf-8"))
+    assert saved["kinds"] == ["multi_hop"]
+    assert saved["tasks"]["count"] == 1
+    assert saved["arms"]["full"]["n_tasks"] == 1
+    md = (out_dir / "compare.md").read_text(encoding="utf-8")
+    assert "任务类型筛选" in md and "multi_hop" in md
+
+    assert compare.main([
+        "--arm", f"full={full_a}", "--arm", f"window={window}", "--base", "full",
+        "--tasks", str(tasks_path), "--kind", "nope", "--out", str(out_dir),
+    ]) == 1
+
+
+def test_cli_kind_filter_counts_only_that_kind(tmp_path, monkeypatch):
+    full_a, full_b, window, summary = _three_arms(tmp_path)
+    monkeypatch.setattr(compare, "score_batch",
+                        lambda bdir, tasks, corpus=None: score_batch(bdir, tasks, corpus=CORPUS))
+    tasks_path = tmp_path / "tasks.jsonl"
+    tasks_path.write_text("\n".join(json.dumps(t, ensure_ascii=False) for t in TASKS) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "out-kind"
+
+    rc = compare.main([
+        "--arm", f"full={full_a}",
+        "--arm", f"window={window}",
+        "--base", "full",
+        "--tasks", str(tasks_path),
+        "--kind", "multi_hop",
+        "--out", str(out_dir),
+    ])
+    assert rc == 0
+    saved = json.loads((out_dir / "compare.json").read_text(encoding="utf-8"))
+    assert saved["kinds"] == ["multi_hop"]
+    assert saved["tasks"]["count"] == 1
+    assert saved["arms"]["full"]["n_tasks"] == 1
+    md = (out_dir / "compare.md").read_text(encoding="utf-8")
+    assert "任务类型筛选" in md and "multi_hop" in md
+
+    assert compare.main([
+        "--arm", f"full={full_a}", "--arm", f"window={window}", "--base", "full",
+        "--tasks", str(tasks_path), "--kind", "nope", "--out", str(out_dir),
+    ]) == 1

@@ -6,7 +6,7 @@
 
 - 模型：DashScope `qwen4-max`（OpenAI 兼容接口），temperature=0
 - Python 3.12
-- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）与 step 13 风控三件套（调用预算 / 熔断 / 工具权限确认）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
+- 进度：step 0–11 已完成并离线验收（loop / 工具 / 上下文三策略 / 任务集 / 打分器 / 跑批 / 报表 / 抽检 / 批次对照）；step 12 E2 控制策略（`control: react | plan_execute | reflect`）、step 13 风控三件套（调用预算 / 熔断 / 工具权限确认）与 step 14 E3 固定 RAG 单次检索基线（`pipeline: fixed_rag`）已实现并单测覆盖；E2/E3 真实跑批需上游模型额度，本轮不烧 token，命令与配置已就绪；完整计划见 [docs/PLAN.md](docs/PLAN.md)
 
 ## 做到哪了
 
@@ -23,16 +23,17 @@
 - 报表 `harness/eval/report.py`：读批次目录、对每题轨迹调 `score_run` 打分，一条命令产出
   `report.json` + `report.md`（总览、按 kind、五类归因分布、逐题明细、失败题清单）
 
-已完成并离线验收（step 10–13，2026-12-29/30）：
+已完成并离线验收（step 10–14，2026-12-29/31）：
 
 - step 10 人工抽检 `harness/eval/audit.py`、step 11 批次对照 `harness/eval/compare.py`
 - **step 12 E2 控制策略**：`LoopConfig.control = react | plan_execute | reflect`（见下「E2 控制策略」）
 - **step 13 风控三件套**：`CallBudget` 调用预算 / `CircuitBreaker` 批次熔断 / `PermissionPolicy` 工具权限确认（见下「风控三件套」）
+- **step 14 E3 固定 RAG 单次检索基线**：`LoopConfig.pipeline = agent | fixed_rag`（见下「E3 固定 RAG 单次检索」），compare 增加 `--kind` 筛选
 
 接下来（都需要模型额度，本轮跳过）：
 
-- baseline / E1 / E2 真实跑批与人工抽检（工具与配置均已就绪）
-- E3 RAG 接法、E4 两轮改动日志 + DESIGN 收尾
+- E1 三组已在 12-29 跑过 dev 30 题（本机 `runs/batches/`，不入库）；E2 / E3 真实跑批与人工抽检待跑（工具与配置均已就绪）
+- E4 两轮改动日志 + DESIGN 收尾
 
 ## 目录
 
@@ -40,6 +41,7 @@
 harness/
   config.py / llm.py / prompt.py    # .env 配置、chat 封装、系统提示词
   loop.py                           # ReAct 循环：预算、提醒注入、循环检测、落轨迹、控制策略（E2）
+  fixed_rag.py                      # E3 固定 RAG 单次检索基线（一次检索 + 一次生成）
   guard.py                          # 风控三件套：CallBudget / CircuitBreaker / PermissionPolicy
   context.py / profile.py           # 上下文三策略 + yaml profile
   trace.py                          # JSONL 轨迹写入 / 回放 / 摘要
@@ -58,9 +60,9 @@ harness/
 eval/
   tasks.jsonl                       # 40 条任务
   README.md                         # 字段说明 + 故障注入约定
-configs/                            # baseline / window / summary / e2-plan / e2-reflect.yaml
+configs/                            # baseline / window / summary / e2-plan / e2-reflect / e3-fixed-rag.yaml
 scripts/                            # smoke_tools.py / smoke_run.py
-tests/                              # pytest（当前 169 passed）
+tests/                              # pytest（当前 179 passed）
 runs/<run_id>/trace.jsonl           # 每次运行的轨迹（不入库）
 runs/batches/<batch_id>/            # 跑批产物：meta.json / results.jsonl / traces/（不入库）
 docs/PLAN.md                        # 模块规格、实验方案、排期
@@ -116,6 +118,7 @@ model / prompt sha256 / 任务集 sha256），任何一项变了都拒绝混跑�
 ```
 
 - 输出 `compare.json` + `compare.md`：总览（各组 profile / context / 批次 / 题数）、指标对照表（多轮时给均值与跨轮极差 `max-min`）、**相对基线变化**（比率类给百分点 pp，数值类给绝对差 + 相对百分比）、E1 的 token 降幅 / 成功率 / 引用命中 / P50 时延专项表。
+- `--kind multi_hop`（或逗号分隔多类）只统计指定任务类型，用于多跳专项对照（E3）。
 - 公平性校验：所有批次必须同一任务集（`snapshot.tasks_sha256` 与 split 相同），同组内 profile / context / 模型必须一致，否则直接报错；跨组 model / prompt_sha256 不同不拒绝，但写进 warnings 并在报告顶部「⚠ 公平性提醒」标出。
 - 指标口径完全复用 `harness.eval.report`（`aggregate`），`report.py` 一行未改。
 
@@ -139,6 +142,23 @@ python -m harness.eval.runner --profile configs\baseline.yaml --split dev --batc
 python -m harness.eval.runner --profile configs\e2-plan.yaml --split dev --batch-id e2-plan-dev
 python -m harness.eval.runner --profile configs\e2-reflect.yaml --split dev --batch-id e2-reflect-dev
 python -m harness.eval.compare --arm react=e2-react-dev --arm plan=e2-plan-dev --arm reflect=e2-reflect-dev --base react --out runs\compare\e2
+```
+
+### E3 固定 RAG 单次检索（step14）
+
+`configs/e3-fixed-rag.yaml` 把 `loop.pipeline` 设成 `fixed_rag`（默认 `agent` 是工具化多跳）。固定 RAG 不走工具循环：
+harness 先固定做一次 `search_docs(query=问题, top_k=5)`，把检索结果拼进 user 消息，模型只调一次 LLM、
+用 `finish` 提交答案与引用；不调 `read_section` / `calc`，检索失败也不重试。
+
+- 轨迹与 loop 同构：`run_start → step → run_end`，单个 step 里记 `search_docs` + `finish` 两条 tool_call（`steps=1`，`llm_calls=1`），scorer / report / compare 口径不变。
+- 提示词单独一份（`fixed_rag_v1`）：快照的 `prompt_version` / `prompt_sha256` 按 `pipeline` 切换，所以和 agent 组对照时 compare 会有一条 prompt 不同的公平性提醒（接法不同，属预期）。
+- 快照：`build_snapshot.loop` 新增 `pipeline` 参与 config_hash —— 旧批次快照没有这个键，续跑同样要新 `--batch-id` 或 `--force`。
+- 多跳专项 T1 对照（`--kind multi_hop` 只统计多跳题；需模型额度，本轮未跑）：
+
+```powershell
+python -m harness.eval.runner --profile configs\baseline.yaml --split dev --batch-id e3-agent-dev
+python -m harness.eval.runner --profile configs\e3-fixed-rag.yaml --split dev --batch-id e3-fixed-dev
+python -m harness.eval.compare --arm agent=e3-agent-dev --arm fixed=e3-fixed-dev --base agent --kind multi_hop --out runs\compare\e3
 ```
 
 ## 风控三件套（step13）

@@ -14,6 +14,10 @@
   plan_execute  进入循环前先调一次无工具 LLM 写执行计划，写进 messages 再开始 ReAct
   reflect       工具调用失败时，在下一步前注入一句反思提示（先分析原因再行动）
 
+接法（LoopConfig.pipeline，E3 对照用，默认 agent）：
+  agent         工具化多跳：上面这套 ReAct 循环
+  fixed_rag     固定 RAG 单次检索：不走循环，实现见 harness/fixed_rag.py
+
 命令行：
   python -m harness.loop "Django 登录后跳回登录页不报错，常见原因是什么？"
 """
@@ -34,7 +38,7 @@ from harness.config import ConfigError, Settings, get_settings
 from harness.context import ContextConfig, build_context, context_stats
 from harness.guard import CallBudget
 from harness.llm import LLMError, chat
-from harness.prompt import PROMPT_VERSION, build_messages, system_prompt_sha256
+from harness.prompt import build_messages, prompt_meta
 from harness.tools import Toolbox, build_default_tools
 from harness.tools.base import ToolResult
 from harness.trace import TraceWriter, config_hash, now_iso
@@ -58,6 +62,11 @@ REFLECT_INSTRUCTION = (
     "（工具选错 / 参数写错 / 问题理解偏差），再决定下一步；不要原样重复刚才失败的调用。"
 )
 
+# E3 接法（step14）：
+#   agent      工具化多跳：模型自己决定调用哪些工具、调几轮（ReAct，默认）
+#   fixed_rag  固定 RAG 单次检索：harness 先做一次 search_docs，模型只生成一次并调用 finish
+PIPELINES = ("agent", "fixed_rag")
+
 
 @dataclass(frozen=True)
 class LoopConfig:
@@ -68,10 +77,13 @@ class LoopConfig:
     context: ContextConfig = ContextConfig()
     control: str = "react"          # E2 控制策略：react / plan_execute / reflect
     max_llm_calls: int = 0          # 单题 LLM 调用上限（含计划调用）；0 = 不限
+    pipeline: str = "agent"         # E3 接法：agent（工具化多跳）/ fixed_rag（固定单次检索）
 
     def __post_init__(self) -> None:
         if self.control not in CONTROL_MODES:
             raise ValueError(f"control 必须是 {CONTROL_MODES} 之一，得到 {self.control!r}")
+        if self.pipeline not in PIPELINES:
+            raise ValueError(f"pipeline 必须是 {PIPELINES} 之一，得到 {self.pipeline!r}")
         if self.max_llm_calls < 0:
             raise ValueError("max_llm_calls 不能为负数")
 
@@ -113,16 +125,18 @@ def new_run_id() -> str:
 
 
 def _config_snapshot(settings: Settings, config: LoopConfig, toolbox: Toolbox) -> dict[str, Any]:
+    prompt_version, prompt_sha = prompt_meta(config.pipeline)
     return {
         "model": settings.model,
-        "prompt_version": PROMPT_VERSION,
-        "prompt_sha256": system_prompt_sha256(),
+        "prompt_version": prompt_version,
+        "prompt_sha256": prompt_sha,
         "temperature": config.temperature,
         "max_tokens": config.max_tokens,
         "max_steps": config.max_steps,
         "max_total_tokens": config.max_total_tokens,
         "max_llm_calls": config.max_llm_calls,
         "control": config.control,
+        "pipeline": config.pipeline,
         "context": config.context.to_dict(),
         "tools": toolbox.names(),
     }
@@ -151,6 +165,21 @@ def run_task(
     if config.max_steps < 1:
         raise ValueError("max_steps 至少为 1")
     run_id = run_id or new_run_id()
+
+    if config.pipeline == "fixed_rag":
+        from harness.fixed_rag import run_fixed_rag
+
+        return run_fixed_rag(
+            question,
+            task_id=task_id,
+            toolbox=toolbox,
+            settings=settings,
+            config=config,
+            run_id=run_id,
+            trace_path=trace_path,
+            write_trace=write_trace,
+            profile=profile,
+        )
 
     t_start = time.perf_counter()
 
